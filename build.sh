@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Usage: ./build.sh linux|windows — puts a ready-to-send archive into dist/.
 # Needs Rust with the x86_64-pc-windows-msvc target, cargo-zigbuild, cargo-xwin, ziglang,
-# LLVM (clang, lld, llvm-rc), unzip and bsdtar. .github/workflows/release.yml installs them all.
+# LLVM (clang, lld, llvm-rc), fontconfig headers, unzip and bsdtar. .github/workflows/release.yml installs them all.
 set -euo pipefail
 cd "$(dirname "$0")"
 ET=2.7.2

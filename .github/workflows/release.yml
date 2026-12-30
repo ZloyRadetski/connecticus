@@ -18,7 +18,7 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update -q
-          sudo apt-get install -yq clang lld llvm libarchive-tools unzip
+          sudo apt-get install -yq libfontconfig-dev clang lld llvm libarchive-tools unzip
           rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc,x86_64-unknown-linux-gnu
           rustup default stable
           python3 -m venv "$RUNNER_TEMP/tools"
