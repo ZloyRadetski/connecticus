@@ -359,13 +359,19 @@ fn save_file(ui: App, invite: Invite) {
 fn watch_updates(ui: &App) {
     let weak = ui.as_weak();
     thread::spawn(move || {
-        let found = update::check();
+        let mut found = update::check();
         update::clean_up();
-        if let Some(release) = found {
-            let _ = weak.upgrade_in_event_loop(move |ui| {
-                ui.invoke_update_found(release.version.into(), release.sha256.into());
-            });
-        }
+        // The app can stay in the tray for weeks.
+        let release = loop {
+            if let Some(release) = found {
+                break release;
+            }
+            thread::sleep(Duration::from_secs(6 * 60 * 60));
+            found = update::check();
+        };
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            ui.invoke_update_found(release.version.into(), release.sha256.into());
+        });
     });
 }
 
