@@ -794,7 +794,7 @@ dependencies = [
 
 [[package]]
 name = "connecticus"
-version = "0.5.1"
+version = "0.6.0"
 dependencies = [
  "argon2",
  "embed-manifest",
