@@ -1,0 +1,135 @@
+//! What the app remembers between launches. The file holds room passwords, so only
+//! its owner can read it.
+
+use std::{fs, io::Write, path::PathBuf};
+
+use serde_json::{Value, json};
+
+use crate::{
+    ThemeChoice,
+    invite::{Invite, Server},
+    platform,
+};
+
+#[derive(Debug, PartialEq)]
+pub struct Settings {
+    pub nick: String,
+    pub theme: ThemeChoice,
+    pub power: bool,
+    /// Where new rooms are created. Every room remembers its own server.
+    pub server: Option<Server>,
+    pub rooms: Vec<(Invite, bool)>,
+}
+
+const THEMES: [(ThemeChoice, &str); 3] = [
+    (ThemeChoice::System, "system"),
+    (ThemeChoice::Light, "light"),
+    (ThemeChoice::Dark, "dark"),
+];
+
+pub fn load() -> Settings {
+    parse(&fs::read_to_string(path()).unwrap_or_default())
+}
+
+pub fn save(settings: &Settings) -> std::io::Result<()> {
+    let temporary = path().with_extension("tmp");
+    let mut file = platform::private_file(&temporary)?;
+    file.write_all(to_text(settings).as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    // Renaming means a crash never leaves half a file.
+    fs::rename(temporary, path())
+}
+
+fn path() -> PathBuf {
+    crate::data_dir().join("settings.json")
+}
+
+fn parse(text: &str) -> Settings {
+    let json: Value = serde_json::from_str(text).unwrap_or_default();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let server = |value: &Value| Server::new(&text(&value["server"]), &text(&value["key"])).ok();
+    Settings {
+        nick: text(&json["nick"]),
+        theme: THEMES
+            .iter()
+            .find(|(_, name)| json["theme"] == *name)
+            .map_or(ThemeChoice::System, |(theme, _)| *theme),
+        power: json["power"].as_bool().unwrap_or(true),
+        server: server(&json),
+        rooms: json["rooms"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|room| {
+                let invite = Invite {
+                    server: server(room)?,
+                    room: text(&room["room"]),
+                    password: text(&room["password"]),
+                };
+                Some((invite, room["on"].as_bool().unwrap_or(false)))
+            })
+            .collect(),
+    }
+}
+
+fn to_text(settings: &Settings) -> String {
+    let theme = THEMES
+        .iter()
+        .find(|(theme, _)| *theme == settings.theme)
+        .map(|(_, name)| *name);
+    let rooms: Vec<Value> = settings
+        .rooms
+        .iter()
+        .map(|(invite, on)| {
+            json!({
+                "server": invite.server.address,
+                "key": invite.server.key(),
+                "room": invite.room,
+                "password": invite.password,
+                "on": on,
+            })
+        })
+        .collect();
+    let json = json!({
+        "nick": settings.nick,
+        "theme": theme,
+        "power": settings.power,
+        "server": settings.server.as_ref().map(|server| &server.address),
+        "key": settings.server.as_ref().map(Server::key),
+        "rooms": rooms,
+    });
+    format!("{json:#}\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_survive_a_round_trip() {
+        let server = Server::new("203.0.113.1", "cnct-0123456789ab-").unwrap();
+        let room = |name: &str| Invite {
+            server: Server::new("play.example.org", "").unwrap(),
+            room: name.into(),
+            password: "a \"b\" = c".into(),
+        };
+        let settings = Settings {
+            nick: "Вася".into(),
+            theme: ThemeChoice::Dark,
+            power: false,
+            server: Some(server),
+            rooms: vec![(room("Пятница"), true), (room("Суббота"), false)],
+        };
+        assert_eq!(parse(&to_text(&settings)), settings);
+    }
+
+    #[test]
+    fn damaged_files_give_defaults() {
+        for text in ["", "{", "[]", r#"{"rooms":[{"server":"a b"}],"theme":7}"#] {
+            let settings = parse(text);
+            assert!(settings.power && settings.rooms.is_empty() && settings.server.is_none());
+            assert_eq!(settings.theme, ThemeChoice::System);
+        }
+    }
+}

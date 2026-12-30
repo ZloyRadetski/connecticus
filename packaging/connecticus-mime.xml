@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-connecticus">
+    <comment>Connecticus invitation</comment>
+    <comment xml:lang="ru">Приглашение Connecticus</comment>
+    <icon name="connecticus"/>
+    <glob pattern="*.connecticus"/>
+  </mime-type>
+</mime-info>

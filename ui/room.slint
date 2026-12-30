@@ -1,0 +1,220 @@
+import { Body, Btn, Card, Icon, IconBtn, Look, Press, Soft, Toggle } from "widgets.slint";
+
+export struct PeerRow {
+    name: string,
+    ip: string,
+    ping: string,
+    direct: bool,
+}
+
+export struct RoomRow {
+    name: string,
+    on: bool,
+    my-ip: string,
+    relay-online: bool,
+    error: string,
+    peers: [PeerRow],
+}
+
+// The whole line copies the address, and the icon says so.
+component Member inherits Press {
+    in property <string> name;
+    in property <string> ip;
+    in property <string> ping;
+    in property <string> route;
+    callback copy(ip: string);
+    property <bool> copied;
+    label: "Скопировать IP: " + root.name + ", " + root.ip;
+    height: 48px;
+    background: self.hovered ? Look.raised : transparent;
+    clicked => {
+        root.copy(root.ip);
+        root.copied = true;
+        shown.start();
+        shown.restart();
+    }
+    shown := Timer {
+        interval: 1500ms;
+        running: false;
+        triggered => {
+            root.copied = false;
+            self.stop();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Body {
+                text: root.name;
+                overflow: elide;
+            }
+            Soft { text: root.copied ? "IP скопирован" : root.ip; }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Body {
+                text: root.ping;
+                horizontal-alignment: right;
+            }
+            Soft {
+                text: root.route;
+                horizontal-alignment: right;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                source: root.copied ? @image-url("icons/check.svg") : @image-url("icons/copy.svg");
+                colorize: root.copied ? Look.online : Look.soft;
+            }
+        }
+    }
+}
+
+export component RoomCard inherits Card {
+    in property <RoomRow> room;
+    in property <bool> power;
+    callback toggle();
+    callback save-file();
+    callback copy-invite();
+    callback remove();
+    callback copy(ip: string);
+    property <bool> live: root.power && root.room.on;
+    property <bool> online: root.live && root.room.my-ip != "";
+    property <bool> removing;
+
+    VerticalLayout {
+        padding: 8px;
+        HorizontalLayout {
+            height: 48px;
+            padding-left: 12px;
+            padding-right: 8px;
+            spacing: 12px;
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 8px;
+                    height: 8px;
+                    border-radius: 4px;
+                    background: root.online ? Look.online : Look.track;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                horizontal-stretch: 1;
+                Text {
+                    text: root.room.name;
+                    font-size: 15px;
+                    font-weight: 600;
+                    color: Look.text;
+                    overflow: elide;
+                }
+                Soft {
+                    text: !root.live ? "Выключена"
+                        : !root.online ? "Подключаемся…"
+                        : root.room.peers.length > 0 ? "Друзей в комнате: " + root.room.peers.length
+                        : root.room.relay-online ? "Пока никого"
+                        : "Нет связи с сервером, пробуем ещё…";
+                    overflow: elide;
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                menu := ContextMenuArea {
+                    width: 32px;
+                    height: 32px;
+                    IconBtn {
+                        icon: @image-url("icons/more.svg");
+                        label: "Действия с комнатой " + root.room.name;
+                        clicked => { menu.show({ x: 0px, y: parent.height }); }
+                    }
+                    Menu {
+                        MenuItem {
+                            title: "Сохранить файл для друга";
+                            activated => { root.save-file(); }
+                        }
+                        MenuItem {
+                            title: "Скопировать название и пароль";
+                            activated => { root.copy-invite(); }
+                        }
+                        MenuSeparator { }
+                        MenuItem {
+                            title: "Удалить комнату";
+                            activated => { root.removing = true; }
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Toggle {
+                    label: "Комната " + root.room.name;
+                    checked: root.room.on;
+                    enabled: root.power;
+                    clicked => { root.toggle(); }
+                }
+            }
+        }
+        if root.room.error != "": VerticalLayout {
+            padding: 12px;
+            Soft {
+                text: root.room.error;
+                color: Look.danger;
+                wrap: word-wrap;
+            }
+        }
+        if root.removing: VerticalLayout {
+            padding: 12px;
+            spacing: 12px;
+            Body {
+                text: "Удалить комнату? Чтобы вернуться, понадобится файл или пароль";
+                wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Btn {
+                    text: "Отмена";
+                    clicked => { root.removing = false; }
+                }
+                Btn {
+                    text: "Удалить";
+                    danger: true;
+                    clicked => { root.remove(); }
+                }
+            }
+        }
+        if root.online: Member {
+            name: "Вы";
+            ip: root.room.my-ip;
+            copy(ip) => { root.copy(ip); }
+        }
+        if root.online: VerticalLayout {
+            for peer in root.room.peers: Member {
+                name: peer.name;
+                ip: peer.ip;
+                ping: peer.ping;
+                route: peer.direct ? "напрямую" : "через сервер";
+                copy(ip) => { root.copy(ip); }
+            }
+        }
+        if root.online && root.room.peers.length == 0: VerticalLayout {
+            padding: 12px;
+            spacing: 12px;
+            Soft {
+                text: "Друг попадёт сюда, когда откроет файл приглашения. Если он уже в комнате, сверьте название и пароль.";
+                wrap: word-wrap;
+            }
+            Btn {
+                text: "Сохранить файл для друга";
+                clicked => { root.save-file(); }
+            }
+        }
+    }
+}

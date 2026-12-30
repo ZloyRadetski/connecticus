@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Connecticus
+Comment=Локальная сеть для игр с друзьями
+Exec=/opt/connecticus/connecticus %f
+MimeType=application/x-connecticus;
+Icon=connecticus
+Categories=Network;Game;
+StartupWMClass=connecticus

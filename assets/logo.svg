@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-41 -31 608 608" fill="none">
+<rect x="-41" y="-31" width="608" height="608" rx="136" fill="#0A4A52"/>
+<g stroke="#FF7557" stroke-width="34" stroke-linecap="round">
+<path d="M306 318C306 372 284 410 230 410A160 160 0 1 1 298 105"></path>
+<path d="M336 320C336 372 344 396 344 420"></path>
+<path d="M362 318C366 376 452 392 452 322V306"></path>
+</g>
+<path fill="#FF7557" d="M254 262C254 212 288 182 334 182C380 182 414 212 414 262C414 296 382 302 379 336L289 336C286 302 254 296 254 262Z"></path>
+<g transform="translate(298 105) rotate(115)"><rect x="-22" y="-50" width="44" height="50" rx="7" fill="#FFF3EA"></rect><path d="M-12 -43V-29M-4 -43V-29M4 -43V-29M12 -43V-29" stroke="#0A4A52" stroke-width="4"></path></g>
+<g transform="translate(344 422) rotate(180)"><rect x="-22" y="-50" width="44" height="50" rx="7" fill="#FFF3EA"></rect><path d="M-12 -43V-29M-4 -43V-29M4 -43V-29M12 -43V-29" stroke="#0A4A52" stroke-width="4"></path></g>
+<g transform="translate(452 304)"><rect x="-22" y="-50" width="44" height="50" rx="7" fill="#FFF3EA"></rect><path d="M-12 -43V-29M-4 -43V-29M4 -43V-29M12 -43V-29" stroke="#0A4A52" stroke-width="4"></path></g>
+<circle cx="310" cy="252" r="13" fill="#08282D"></circle><circle cx="358" cy="252" r="13" fill="#08282D"></circle>
+<circle cx="314" cy="247" r="4.5" fill="#FFF3EA"></circle><circle cx="362" cy="247" r="4.5" fill="#FFF3EA"></circle>
+<path d="M324 274Q334 284 344 274" stroke="#08282D" stroke-width="6" stroke-linecap="round"></path>
+</svg>

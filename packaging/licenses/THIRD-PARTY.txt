@@ -1,0 +1,12 @@
+Connecticus runs these separate, unmodified programs and libraries:
+
+EasyTier 2.7.2 (easytier-core, easytier-cli), LGPL-3.0
+  Source: https://github.com/EasyTier/EasyTier/tree/v2.7.2
+  You may replace the files with your own build of the same version.
+
+Only in the Windows archive, as shipped in the EasyTier release:
+  wintun.dll      WireGuard LLC, https://www.wintun.net
+  WinDivert64.sys LGPL-3.0, https://github.com/basil00/WinDivert
+  Packet.dll      Npcap, (c) Insecure.Com LLC, https://npcap.com
+
+The interface is built with Slint, https://slint.dev

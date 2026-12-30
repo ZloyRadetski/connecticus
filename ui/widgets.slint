@@ -1,0 +1,253 @@
+import { LineEdit, Palette } from "std-widgets.slint";
+
+export enum ThemeChoice {
+    system,
+    light,
+    dark,
+}
+
+// Neutral greys carry the window. Teal comes from the logo and marks what is on or primary.
+export global Look {
+    property <color> native-text: Palette.foreground;
+    // The palette follows the system or the choice in the settings, and white text means dark.
+    out property <bool> dark: self.native-text.to-hsv().value > 0.5;
+    out property <color> page: self.dark ? #17191a : #f4f5f5;
+    out property <color> surface: self.dark ? #1f2223 : #ffffff;
+    out property <color> raised: self.dark ? #2a2e2f : #eceeee;
+    out property <color> line: self.dark ? #ffffff17 : #0f1f2119;
+    out property <color> track: self.dark ? #4a5052 : #b4bbbc;
+    out property <color> text: self.dark ? #eceeee : #172022;
+    out property <color> soft: self.dark ? #a0a8a9 : #586365;
+    out property <color> accent: self.dark ? #83c9cf : #0a4a52;
+    out property <color> on-accent: self.dark ? #08282d : #ffffff;
+    out property <color> danger: self.dark ? #ff9a8f : #b3261e;
+    // The same green as the tray icon.
+    out property <color> online: self.dark ? #b8f34a : #3f8f1f;
+
+    public function choose(theme: ThemeChoice) {
+        Palette.color-scheme = theme == ThemeChoice.dark ? ColorScheme.dark
+            : theme == ThemeChoice.light ? ColorScheme.light : ColorScheme.unknown;
+    }
+}
+
+export component Body inherits Text {
+    color: Look.text;
+    font-size: 14px;
+}
+
+export component Soft inherits Text {
+    color: Look.soft;
+    font-size: 13px;
+}
+
+export component Icon inherits Image {
+    width: 16px;
+    height: 16px;
+    colorize: Look.soft;
+}
+
+export component Card inherits Rectangle {
+    background: Look.surface;
+    border-radius: 12px;
+    border-width: 1px;
+    border-color: Look.line;
+}
+
+// Everything clickable: mouse, keyboard and screen reader in one place.
+export component Press inherits Rectangle {
+    in property <string> label;
+    in property <bool> enabled: true;
+    out property <bool> hovered: touch.has-hover && root.enabled;
+    callback clicked();
+    border-radius: 8px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.press(); }
+    forward-focus: scope;
+
+    function press() {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+
+    scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == " " || event.text == Key.Return {
+                root.press();
+                return accept;
+            }
+            reject
+        }
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    @children
+    if scope.has-focus: Rectangle {
+        border-radius: root.border-radius;
+        border-width: 2px;
+        border-color: Look.accent;
+    }
+}
+
+export component Btn inherits Press {
+    in property <string> text;
+    in property <bool> primary;
+    in property <bool> danger;
+    label: root.text;
+    height: 36px;
+    min-width: caption.min-width + 32px;
+    border-width: root.primary ? 0px : 1px;
+    border-color: Look.line;
+    background: root.primary ? (self.hovered ? Look.accent.transparentize(12%) : Look.accent)
+        : (self.hovered ? Look.raised : Look.surface);
+    caption := Text {
+        text: root.text;
+        font-size: 14px;
+        font-weight: 500;
+        color: root.primary ? Look.on-accent : root.danger ? Look.danger : Look.text;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component IconBtn inherits Press {
+    in property <image> icon;
+    width: 32px;
+    height: 32px;
+    background: self.hovered ? Look.raised : transparent;
+    Icon { source: root.icon; }
+}
+
+export component Toggle inherits Press {
+    in property <bool> checked;
+    width: 40px;
+    height: 24px;
+    border-radius: 12px;
+    opacity: root.enabled ? 1 : 0.45;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    background: root.checked ? Look.accent : Look.track;
+    animate background { duration: 120ms; }
+    Rectangle {
+        x: root.checked ? 19px : 3px;
+        width: 18px;
+        height: 18px;
+        border-radius: 9px;
+        background: root.checked ? Look.on-accent : #ffffff;
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+}
+
+export component Field inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <InputType> input-type;
+    in-out property <string> value;
+    callback accepted();
+    spacing: 8px;
+    Soft { text: root.label; }
+    LineEdit {
+        height: 36px;
+        text <=> root.value;
+        placeholder-text: root.hint;
+        input-type: root.input-type;
+        accessible-label: root.label;
+        accepted => { root.accepted(); }
+    }
+}
+
+// One line of a settings card that leads to another page.
+export component NavRow inherits Press {
+    in property <string> title;
+    in property <string> value;
+    label: root.title + ", " + root.value;
+    height: 48px;
+    border-radius: 12px;
+    background: self.hovered ? Look.raised : transparent;
+    HorizontalLayout {
+        padding-left: 16px;
+        padding-right: 12px;
+        spacing: 12px;
+        Body {
+            text: root.title;
+            vertical-alignment: center;
+        }
+        Soft {
+            text: root.value;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            overflow: elide;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            Icon { source: @image-url("icons/next.svg"); }
+        }
+    }
+}
+
+export component ThemePicker inherits Rectangle {
+    in property <ThemeChoice> choice;
+    callback chosen(theme: ThemeChoice);
+    height: 40px;
+    border-radius: 10px;
+    background: Look.raised;
+    HorizontalLayout {
+        padding: 3px;
+        for option in [
+            { theme: ThemeChoice.system, name: "Как в системе" },
+            { theme: ThemeChoice.light, name: "Светлая" },
+            { theme: ThemeChoice.dark, name: "Тёмная" },
+        ]: Press {
+            property <bool> current: option.theme == root.choice;
+            label: option.name;
+            accessible-role: radio-button;
+            accessible-checkable: true;
+            accessible-checked: self.current;
+            horizontal-stretch: 1;
+            border-radius: 7px;
+            background: self.current ? Look.surface : transparent;
+            clicked => { root.chosen(option.theme); }
+            Text {
+                text: option.name;
+                font-size: 13px;
+                font-weight: 500;
+                color: parent.current ? Look.text : Look.soft;
+            }
+        }
+    }
+}
+
+export component PageHeader inherits HorizontalLayout {
+    in property <string> title;
+    callback back();
+    height: 64px;
+    padding-left: 12px;
+    padding-right: 20px;
+    spacing: 8px;
+    VerticalLayout {
+        alignment: center;
+        IconBtn {
+            icon: @image-url("icons/back.svg");
+            label: "Назад";
+            clicked => { root.back(); }
+        }
+    }
+    Text {
+        text: root.title;
+        font-size: 18px;
+        font-weight: 600;
+        color: Look.text;
+        horizontal-stretch: 1;
+        vertical-alignment: center;
+    }
+}

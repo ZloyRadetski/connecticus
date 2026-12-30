@@ -1,0 +1,276 @@
+//! Runs easytier-core for one room and reports what it sees.
+
+use std::{
+    fs::File,
+    io,
+    net::TcpListener,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+use serde_json::Value;
+
+use crate::{invite::Invite, platform, room};
+
+const POLL: Duration = Duration::from_millis(1500);
+const START_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug, PartialEq)]
+pub struct Peer {
+    pub name: String,
+    pub ip: String,
+    pub ping_ms: Option<u32>,
+    pub direct: bool,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Snapshot {
+    pub my_ip: String,
+    pub relay_online: bool,
+    pub peers: Vec<Peer>,
+}
+
+pub enum Event {
+    Update(Snapshot),
+    Failed(String),
+}
+
+pub struct Session {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Session {
+    /// `previous` is the same room's last run. It is shut down first, so two cores never
+    /// share the adapter.
+    pub fn start(
+        previous: Option<Session>,
+        nick: String,
+        invite: Invite,
+        on_event: impl Fn(Event) + Send + 'static,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let thread = thread::spawn(move || {
+            drop(previous);
+            if let Err(message) = run(&nick, &invite, &stopped, &on_event)
+                && !stopped.load(Ordering::Relaxed)
+            {
+                on_event(Event::Failed(message));
+            }
+        });
+        Self {
+            stop,
+            thread: Some(thread),
+        }
+    }
+
+    /// Asks the core to stop without waiting; dropping the session waits.
+    pub fn request_stop(&self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.request_stop();
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn run(
+    nick: &str,
+    invite: &Invite,
+    stop: &AtomicBool,
+    on_event: &impl Fn(Event),
+) -> Result<(), String> {
+    let bin = bin_dir().ok_or("Рядом с программой нет easytier-core. Переустановите её.")?;
+    let core = bin.join(platform::CORE);
+    let no_tun = std::env::var_os("CONNECTICUS_NO_TUN").is_some();
+    if !no_tun {
+        platform::check_rights(&core)?;
+    }
+
+    let keys = room::credentials(invite.server.prefix(), &invite.room, &invite.password);
+    let port = free_port().map_err(|e| format!("Не удалось открыть локальный порт: {e}"))?;
+    let rpc = format!("127.0.0.1:{port}");
+    let log_path = crate::data_dir().join(format!("room-{}.log", keys.id));
+    let log =
+        platform::private_file(&log_path).map_err(|e| format!("Не удалось создать журнал: {e}"))?;
+
+    let relay = &invite.server.address;
+    let mut command = platform::core_command(&core);
+    command
+        // Secrets go through the environment: arguments are visible to every local user.
+        .env("ET_NETWORK_NAME", &keys.network)
+        .env("ET_NETWORK_SECRET", &keys.secret)
+        .args([
+            "--hostname",
+            nick,
+            "--rpc-portal",
+            &rpc,
+            "--dhcp",
+            &keys.subnet,
+            "--dev-name",
+            &format!("cnct-{}", keys.id),
+        ])
+        .args(["--listeners", "tcp://0.0.0.0:0", "udp://0.0.0.0:0"])
+        .args([
+            "--peers",
+            &format!("tcp://{relay}"),
+            &format!("udp://{relay}"),
+        ])
+        .args(["--console-log-level", "warn"])
+        .arg("--state-dir")
+        .arg(crate::data_dir())
+        .current_dir(&bin);
+    if no_tun {
+        command.args(["--no-tun", "true"]);
+    } else if cfg!(windows) {
+        command.args(["--enable-udp-broadcast-relay", "true"]);
+    }
+    let mut child =
+        spawn(command, log).map_err(|e| format!("Не удалось запустить easytier-core: {e}"))?;
+
+    let result = watch(&mut child, &bin, &rpc, &log_path, stop, on_event);
+    platform::stop(&mut child);
+    result
+}
+
+fn spawn(mut command: Command, log: File) -> io::Result<Child> {
+    let child = command.stdout(log.try_clone()?).stderr(log).spawn()?;
+    platform::die_with_us(&child);
+    Ok(child)
+}
+
+fn watch(
+    child: &mut Child,
+    bin: &Path,
+    rpc: &str,
+    log: &Path,
+    stop: &AtomicBool,
+    on_event: &impl Fn(Event),
+) -> Result<(), String> {
+    let started = Instant::now();
+    let mut answered = false;
+    while !stop.load(Ordering::Relaxed) {
+        if child.try_wait().is_ok_and(|status| status.is_some()) {
+            return Err(format!("Сеть остановилась. Подробности: {}", log.display()));
+        }
+        if let Some(snapshot) = query(bin, rpc) {
+            answered = true;
+            on_event(Event::Update(snapshot));
+        } else if !answered && started.elapsed() > START_TIMEOUT {
+            return Err(format!(
+                "Сеть не запустилась. Подробности: {}",
+                log.display()
+            ));
+        }
+        let next = Instant::now() + POLL;
+        while Instant::now() < next && !stop.load(Ordering::Relaxed) {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+    Ok(())
+}
+
+fn query(bin: &Path, rpc: &str) -> Option<Snapshot> {
+    let mut command = Command::new(bin.join(platform::CLI));
+    platform::hide_console(&mut command);
+    let out = command
+        .args(["-p", rpc, "-o", "json", "peer"])
+        .stdin(Stdio::null())
+        .output()
+        .ok()?;
+    out.status.success().then(|| parse(&out.stdout))?
+}
+
+fn parse(json: &[u8]) -> Option<Snapshot> {
+    let rows: Vec<Value> = serde_json::from_slice(json).ok()?;
+    let mut snapshot = Snapshot::default();
+    for row in &rows {
+        let text = |key: &str| row[key].as_str().unwrap_or_default();
+        let (ip, cost) = (text("ipv4"), text("cost"));
+        if cost == "Local" {
+            snapshot.my_ip = ip.into();
+        } else if text("hostname").starts_with("PublicServer_") {
+            snapshot.relay_online = true;
+        } else if !ip.is_empty() {
+            snapshot.peers.push(Peer {
+                name: text("hostname").into(),
+                ip: ip.into(),
+                ping_ms: text("lat_ms")
+                    .parse::<f64>()
+                    .ok()
+                    .map(|ms| ms.round().max(1.0) as u32),
+                direct: cost == "p2p",
+            });
+        }
+    }
+    snapshot
+        .peers
+        .sort_by(|a, b| (&a.name, &a.ip).cmp(&(&b.name, &b.ip)));
+    Some(snapshot)
+}
+
+fn free_port() -> io::Result<u16> {
+    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
+}
+
+fn bin_dir() -> Option<PathBuf> {
+    let dir = match std::env::var_os("CONNECTICUS_CORE_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::current_exe()
+            .ok()?
+            .canonicalize()
+            .ok()?
+            .parent()?
+            .to_owned(),
+    };
+    dir.join(platform::CORE).is_file().then_some(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_easytier_peer_list() {
+        let json = r#"[
+          {"ipv4":"10.126.126.1","hostname":"Я","cost":"Local","lat_ms":"-"},
+          {"ipv4":"","hostname":"PublicServer_relay","cost":"p2p","lat_ms":"8.47"},
+          {"ipv4":"10.126.126.3","hostname":"Петя","cost":"relay(2)","lat_ms":"16.00"},
+          {"ipv4":"10.126.126.2","hostname":"Вася","cost":"p2p","lat_ms":"0.07"}
+        ]"#;
+        let peer = |name: &str, ip: &str, ping, direct| Peer {
+            name: name.into(),
+            ip: ip.into(),
+            ping_ms: Some(ping),
+            direct,
+        };
+        assert_eq!(
+            parse(json.as_bytes()).unwrap(),
+            Snapshot {
+                my_ip: "10.126.126.1".into(),
+                relay_online: true,
+                peers: vec![
+                    peer("Вася", "10.126.126.2", 1, true),
+                    peer("Петя", "10.126.126.3", 16, false),
+                ],
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert_eq!(parse(b"error: connection refused"), None);
+    }
+}
