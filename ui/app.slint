@@ -102,12 +102,15 @@ export component App inherits Window {
     title: "Connecticus";
     icon: @image-url("../assets/logo-256.png");
     preferred-width: 400px;
-    preferred-height: 632px;
+    // Linux desktops draw the frame in their own style. The white one of Windows would not
+    // match the sea, so there the app draws it.
+    property <bool> own-frame: Platform.os == OperatingSystemType.windows;
+    property <length> frame-height: root.own-frame ? 32px : 0px;
+    preferred-height: 600px + root.frame-height;
     min-width: 340px;
-    min-height: 568px;
-    // The title bar of the system would not match the sea, so the app draws its own.
-    no-frame: true;
-    resize-border-width: root.maximized ? 0px : 5px;
+    min-height: 536px + root.frame-height;
+    no-frame: root.own-frame;
+    resize-border-width: root.own-frame && !root.maximized ? 5px : 0px;
     background: Look.page;
     default-font-family: "Rubik";
     default-font-size: 14px;
@@ -180,7 +183,7 @@ export component App inherits Window {
     }
 
     VerticalLayout {
-        TitleBar {
+        if root.own-frame: TitleBar {
             title: root.title;
             maximized: root.maximized;
             minimize => { root.minimized = true; }
@@ -655,8 +658,8 @@ export component App inherits Window {
         }
     }
 
-    // The system draws no frame, so a light window needs an edge on a light desktop.
-    if !root.maximized: Rectangle {
+    // Without a frame of the system a light window needs an edge on a light desktop.
+    if root.own-frame && !root.maximized: Rectangle {
         border-width: 1px;
         border-color: Look.sea;
     }

@@ -302,6 +302,7 @@ impl Rooms {
                     self.show(index, |row| {
                         row.my_ip = snapshot.my_ip.into();
                         row.relay_online = snapshot.relay_online;
+                        row.error = snapshot.problem.into();
                     });
                 }
                 Event::Failed(message) => {

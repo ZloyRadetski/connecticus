@@ -23,6 +23,9 @@ const TICK: Duration = Duration::from_millis(50);
 const SETTLING: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 const KEPT_IDS: usize = 8;
+/// What the core writes to its log when Windows refuses the network adapter. The core stays in
+/// the room without an address and keeps trying.
+const NO_ADAPTER: &str = "Failed to create adapter";
 
 /// Nobody looks at a minimized window, so the rooms are asked less often.
 pub static MINIMIZED: AtomicBool = AtomicBool::new(false);
@@ -40,6 +43,8 @@ pub struct Snapshot {
     pub my_ip: String,
     pub relay_online: bool,
     pub peers: Vec<Peer>,
+    /// Why there is no address yet, if the reason is known.
+    pub problem: String,
 }
 
 pub enum Event {
@@ -168,6 +173,7 @@ fn watch(
     let started = Instant::now();
     let mut answered = false;
     let mut connected = false;
+    let mut no_adapter = false;
     let mut asked: Option<Instant> = None;
     let ids = log.with_extension("ids");
     let saved = fs::read_to_string(&ids).unwrap_or_default();
@@ -185,7 +191,7 @@ fn watch(
             continue;
         }
         let known = mine.len();
-        if let Some(snapshot) = query(bin, rpc, &mut mine) {
+        if let Some(mut snapshot) = query(bin, rpc, &mut mine) {
             if mine.len() > known {
                 // Without the file an old run may show up as a friend for a minute, no more.
                 let recent = &mine[mine.len().saturating_sub(KEPT_IDS)..];
@@ -193,6 +199,14 @@ fn watch(
             }
             answered = true;
             connected = !snapshot.my_ip.is_empty();
+            if !connected {
+                no_adapter = no_adapter || lacks_adapter(log);
+                if no_adapter {
+                    snapshot.problem =
+                        "Windows не смогла создать сетевой адаптер. Перезагрузите компьютер."
+                            .into();
+                }
+            }
             on_event(Event::Update(snapshot));
         } else if !answered && started.elapsed() > START_TIMEOUT {
             return Err(format!(
@@ -203,6 +217,11 @@ fn watch(
         asked = Some(Instant::now());
     }
     Ok(())
+}
+
+fn lacks_adapter(log: &Path) -> bool {
+    // The log may hold bytes that are not UTF-8: Windows describes errors in its own encoding.
+    fs::read(log).is_ok_and(|text| String::from_utf8_lossy(&text).contains(NO_ADAPTER))
 }
 
 /// Time between two questions to the core.
@@ -306,8 +325,22 @@ mod tests {
                     peer("Вася", "10.126.126.2", 1, true),
                     peer("Петя", "10.126.126.3", 16, false),
                 ],
+                problem: String::new(),
             }
         );
+    }
+
+    #[test]
+    fn finds_the_adapter_error_in_the_log() {
+        let log = std::env::temp_dir().join(format!("connecticus-log-{}", std::process::id()));
+        fs::write(&log, b"WARN dns \xc7\xe0\n").unwrap();
+        assert!(!lacks_adapter(&log));
+        let line =
+            b"\xc7\xe0\nERROR tun device error err=rust tun error Failed to create adapter\n";
+        fs::write(&log, line).unwrap();
+        assert!(lacks_adapter(&log));
+        fs::remove_file(&log).unwrap();
+        assert!(!lacks_adapter(&log));
     }
 
     #[test]
