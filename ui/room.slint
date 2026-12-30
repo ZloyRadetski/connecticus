@@ -11,6 +11,7 @@ export struct PeerRow {
 
 export struct RoomRow {
     name: string,
+    server: string,
     on: bool,
     my-ip: string,
     relay-online: bool,
@@ -290,13 +291,6 @@ export component RoomCard inherits Rectangle {
                     tint: root.tints[index.mod(root.tints.length)];
                     copy(ip) => { root.copy(ip); }
                 }
-                if root.room.peers.length == 0: VerticalLayout {
-                    padding: 12px;
-                    Soft {
-                        text: "Друг попадёт сюда, когда откроет файл приглашения: он сохраняется в меню «…». Если друг уже в комнате, сверьте название и пароль.";
-                        wrap: word-wrap;
-                    }
-                }
             }
         }
     }
@@ -315,7 +309,7 @@ export component RoomCard inherits Rectangle {
         x: root.width - self.width - 12px;
         y: 52px;
         width: 272px;
-        height: 140px;
+        height: 172px;
         forward-focus: keys;
         Rectangle {
             background: Look.popup;
@@ -332,6 +326,16 @@ export component RoomCard inherits Rectangle {
                 }
                 VerticalLayout {
                     padding: 4px;
+                    HorizontalLayout {
+                        height: 32px;
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        Soft {
+                            text: "Сервер " + root.room.server;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                    }
                     MenuRow {
                         text: "Сохранить файл для друга";
                         clicked => {

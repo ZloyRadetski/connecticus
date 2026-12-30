@@ -801,7 +801,6 @@ dependencies = [
  "embed-resource",
  "getrandom 0.3.4",
  "libc",
- "raw-window-handle",
  "rfd",
  "serde_json",
  "sha2",

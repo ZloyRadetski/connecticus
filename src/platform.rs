@@ -61,9 +61,6 @@ kill $guard"#;
 
     pub fn hide_console(_: &mut Command) {}
 
-    /// The desktop draws the title bar and picks its colours.
-    pub fn dark_title_bar(_: &slint::Window, _: bool) {}
-
     pub fn system_command(name: &str) -> Command {
         Command::new(name)
     }
@@ -83,7 +80,6 @@ kill $guard"#;
 
 #[cfg(windows)]
 mod imp {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::{
         fs::File,
         io,
@@ -92,7 +88,6 @@ mod imp {
         process::{Child, Command, Stdio},
         sync::OnceLock,
     };
-    use windows_sys::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
     use windows_sys::Win32::System::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -147,25 +142,6 @@ mod imp {
 
     pub fn hide_console(command: &mut Command) {
         command.creation_flags(CREATE_NO_WINDOW);
-    }
-
-    pub fn dark_title_bar(window: &slint::Window, dark: bool) {
-        let handle = window.window_handle();
-        let Ok(handle) = handle.window_handle() else {
-            return;
-        };
-        if let RawWindowHandle::Win32(handle) = handle.as_raw() {
-            let dark = i32::from(dark);
-            // SAFETY: the window is alive while its handle is borrowed; `dark` is a BOOL.
-            unsafe {
-                DwmSetWindowAttribute(
-                    handle.hwnd.get() as _,
-                    DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-                    (&raw const dark).cast(),
-                    size_of_val(&dark) as u32,
-                );
-            }
-        }
     }
 
     /// By full path: the app runs as administrator, so a stray curl.exe next to it must not win.

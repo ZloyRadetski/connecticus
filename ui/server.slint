@@ -1,0 +1,44 @@
+import { Body, Icon, Look, Press, Soft } from "widgets.slint";
+
+export struct ServerRow {
+    address: string,
+    // Names of the rooms that live there.
+    rooms: string,
+}
+
+export component ServerLine inherits Press {
+    in property <string> address;
+    in property <string> rooms;
+    in property <bool> picking;
+    in property <bool> picked;
+    property <string> detail: root.rooms == "" ? "Комнат пока нет" : root.rooms;
+    label: root.address + ", " + root.detail + (root.picking && root.picked ? ", выбран" : "");
+    height: 56px;
+    border-radius: 12px;
+    background: self.hovered ? Look.hover : transparent;
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Body {
+                text: root.address;
+                overflow: elide;
+            }
+            Soft {
+                text: root.detail;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        if !root.picking || root.picked: VerticalLayout {
+            alignment: center;
+            Icon {
+                source: root.picking ? @image-url("icons/check.svg") : @image-url("icons/next.svg");
+                colorize: root.picking ? Look.text : Look.soft;
+            }
+        }
+    }
+}

@@ -21,6 +21,79 @@ component Shore inherits Image {
     colorize: Look.page;
 }
 
+component FrameBtn inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    callback clicked();
+    width: 44px;
+    background: touch.has-hover ? #fff3ea1f : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    touch := TouchArea {
+        clicked => { root.clicked(); }
+    }
+    Image {
+        width: 16px;
+        height: 16px;
+        source: root.icon;
+        colorize: Look.foam;
+    }
+}
+
+// Has the color of the sea, which begins right below it on every page.
+export component TitleBar inherits Rectangle {
+    in property <string> title;
+    in property <bool> maximized;
+    callback minimize();
+    callback maximize();
+    callback close();
+    height: 32px;
+    background: Look.sea;
+    WindowMoveArea {
+        TouchArea {
+            double-clicked => { root.maximize(); }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: 18px;
+                height: 18px;
+                source: @image-url("../assets/logo.svg");
+            }
+        }
+        Text {
+            text: root.title;
+            color: Look.foam;
+            font-size: 13px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        HorizontalLayout {
+            FrameBtn {
+                icon: @image-url("icons/minimize.svg");
+                label: "Свернуть";
+                clicked => { root.minimize(); }
+            }
+            FrameBtn {
+                icon: root.maximized ? @image-url("icons/restore.svg") : @image-url("icons/maximize.svg");
+                label: root.maximized ? "Вернуть размер" : "Развернуть";
+                clicked => { root.maximize(); }
+            }
+            FrameBtn {
+                icon: @image-url("icons/close.svg");
+                label: "Закрыть";
+                clicked => { root.close(); }
+            }
+        }
+    }
+}
+
 // Every room has its own cable, and the cables run side by side left of the rooms.
 export global Lanes {
     out property <int> count: 4;

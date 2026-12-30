@@ -9,7 +9,7 @@ use std::{
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::{
-    App, PeerRow, RoomRow, ThemeChoice,
+    App, PeerRow, RoomRow, ServerRow, ThemeChoice,
     invite::{Invite, Server},
     session::{Event, Peer, Session},
     settings::{self, Settings},
@@ -30,7 +30,8 @@ pub struct Rooms {
     ui: slint::Weak<App>,
     pub nick: String,
     pub theme: ThemeChoice,
-    pub server: Option<Server>,
+    /// Where rooms can be created, the last used one first.
+    servers: Vec<Server>,
     power: bool,
     rooms: Vec<Room>,
     /// Removed rooms may still be stopping, and the same room can come back meanwhile.
@@ -48,7 +49,7 @@ impl Rooms {
             ui: ui.as_weak(),
             nick: settings.nick,
             theme: settings.theme,
-            server: settings.server,
+            servers: settings.servers,
             power: settings.power,
             rooms: Vec::new(),
             removed: Vec::new(),
@@ -62,6 +63,7 @@ impl Rooms {
         }
         ui.set_rooms(ModelRc::from(rooms.rows.clone()));
         ui.set_power(rooms.power);
+        rooms.show_servers();
         rooms
     }
 
@@ -70,7 +72,7 @@ impl Rooms {
             nick: self.nick.clone(),
             theme: self.theme,
             power: self.power,
-            server: self.server.clone(),
+            servers: self.servers.clone(),
             rooms: self
                 .rooms
                 .iter()
@@ -86,6 +88,56 @@ impl Rooms {
 
     pub fn invite(&self, index: usize) -> Option<&Invite> {
         self.rooms.get(index).map(|room| &room.invite)
+    }
+
+    pub fn server(&self, index: usize) -> Option<&Server> {
+        self.servers.get(index)
+    }
+
+    /// Changes the server at `index`, or adds one, and says where it is now.
+    pub fn save_server(&mut self, index: Option<usize>, server: Server) -> usize {
+        let index = put(&mut self.servers, index, server);
+        self.show_servers();
+        self.save();
+        index
+    }
+
+    /// Rooms that live there stay.
+    pub fn remove_server(&mut self, index: usize) {
+        if index < self.servers.len() {
+            self.servers.remove(index);
+            self.show_servers();
+            self.save();
+        }
+    }
+
+    /// The next room will probably go to the same server.
+    pub fn prefer_server(&mut self, server: &Server) {
+        self.servers.retain(|known| known != server);
+        self.servers.insert(0, server.clone());
+        self.show_servers();
+    }
+
+    fn show_servers(&self) {
+        let rows: Vec<ServerRow> = self
+            .servers
+            .iter()
+            .map(|server| {
+                let rooms = self.rooms.iter().map(|room| &room.invite);
+                let names: Vec<&str> = rooms
+                    .filter(|invite| invite.server == *server)
+                    .map(|invite| invite.room.as_str())
+                    .collect();
+                ServerRow {
+                    address: (&server.address).into(),
+                    rooms: names.join(", ").into(),
+                }
+            })
+            .collect();
+        let ui = self.ui.unwrap();
+        // The choice for the next room starts over: the old index may mean another server.
+        ui.set_server(0);
+        ui.set_servers(ModelRc::from(Rc::new(VecModel::from(rows))));
     }
 
     /// Starts every room that is switched on and not running yet.
@@ -142,6 +194,9 @@ impl Rooms {
             let room = &mut self.rooms[index];
             let moved = room.invite.server != invite.server;
             room.invite.server = invite.server;
+            let address = (&room.invite.server.address).into();
+            self.show(index, |row| row.server = address);
+            let room = &self.rooms[index];
             if moved || room.run == 0 {
                 self.switch(index, true);
             }
@@ -152,6 +207,7 @@ impl Rooms {
         }
         // Someone who joins a room wants to be connected. Starts the new room as well.
         self.set_power(true);
+        self.show_servers();
         self.save();
     }
 
@@ -159,6 +215,7 @@ impl Rooms {
         let peers: Rc<VecModel<PeerRow>> = Rc::default();
         self.rows.push(RoomRow {
             name: (&invite.room).into(),
+            server: (&invite.server.address).into(),
             on,
             peers: ModelRc::from(peers.clone()),
             ..Default::default()
@@ -177,6 +234,7 @@ impl Rooms {
         self.rows.remove(index);
         self.removed.push(self.rooms.remove(index));
         self.show_connected();
+        self.show_servers();
         self.save();
     }
 
@@ -283,6 +341,26 @@ impl Rooms {
     }
 }
 
+/// Puts the server at `index` or at the end. One that is already in the list stays single.
+fn put(servers: &mut Vec<Server>, index: Option<usize>, server: Server) -> usize {
+    let known = servers.iter().position(|known| *known == server);
+    match (index.filter(|index| *index < servers.len()), known) {
+        (Some(index), Some(known)) if index != known => {
+            servers.remove(index);
+            if known > index { known - 1 } else { known }
+        }
+        (_, Some(known)) => known,
+        (Some(index), None) => {
+            servers[index] = server;
+            index
+        }
+        (None, None) => {
+            servers.push(server);
+            servers.len() - 1
+        }
+    }
+}
+
 /// The letter in the circle beside a name.
 fn initial(name: &str) -> String {
     let letter = name.chars().find(|c| c.is_alphanumeric());
@@ -348,6 +426,21 @@ mod tests {
         assert_eq!(shown(&rows), ["а 1 мс", "б 2 мс", "в 3 мс"]);
         sync(&rows, vec![peer("б", 5)]);
         assert_eq!(shown(&rows), ["б 5 мс"]);
+    }
+
+    #[test]
+    fn servers_do_not_repeat() {
+        let server = |host: &str| Server::new(host, "").unwrap();
+        let mut servers = vec![server("a"), server("b")];
+        assert_eq!(put(&mut servers, None, server("c")), 2);
+        assert_eq!(put(&mut servers, None, server("b")), 1);
+        assert_eq!(put(&mut servers, Some(1), server("d")), 1);
+        assert_eq!(servers, [server("a"), server("d"), server("c")]);
+        // Editing one into a copy of another leaves the other.
+        assert_eq!(put(&mut servers, Some(0), server("c")), 1);
+        assert_eq!(servers, [server("d"), server("c")]);
+        assert_eq!(put(&mut servers, Some(1), server("d")), 0);
+        assert_eq!(servers, [server("d")]);
     }
 
     #[test]

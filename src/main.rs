@@ -23,7 +23,7 @@ use std::{
 use invite::{Invite, Server};
 use rooms::Rooms;
 use session::Session;
-use slint::{CloseRequestResponse, ComponentHandle, Timer, TimerMode};
+use slint::{ComponentHandle, Timer, TimerMode};
 
 slint::include_modules!();
 
@@ -57,7 +57,6 @@ fn main() -> Result<(), slint::PlatformError> {
     ui.set_theme(settings.theme);
     ui.invoke_apply_theme(settings.theme);
     let rooms: Shared = Rc::new(RefCell::new(Rooms::new(&ui, settings)));
-    show_server(&ui, &rooms);
     wire_rooms(&ui, &rooms);
     wire_settings(&ui, &rooms);
     rooms.borrow_mut().resume();
@@ -104,7 +103,8 @@ fn main() -> Result<(), slint::PlatformError> {
         let (weak, rooms) = (ui.as_weak(), rooms.clone());
         move || {
             let ui = weak.unwrap();
-            session::MINIMIZED.store(ui.window().is_minimized(), Ordering::Relaxed);
+            let unseen = ui.window().is_minimized() || !ui.window().is_visible();
+            session::MINIMIZED.store(unseen, Ordering::Relaxed);
             if ui.get_updating() {
                 return;
             }
@@ -122,23 +122,8 @@ fn main() -> Result<(), slint::PlatformError> {
         open(&ui, &rooms, &text);
     }
 
-    ui.on_dark_changed({
-        let weak = ui.as_weak();
-        move || {
-            let ui = weak.unwrap();
-            platform::dark_title_bar(ui.window(), ui.get_dark());
-        }
-    });
-    // The window exists only once the event loop runs.
-    let weak = ui.as_weak();
-    Timer::single_shot(Duration::ZERO, move || weak.unwrap().invoke_dark_changed());
-
-    // A visible tray icon keeps the event loop alive, so closing the window has to end it.
-    ui.window().on_close_requested(|| {
-        let _ = slint::quit_event_loop();
-        CloseRequestResponse::HideWindow
-    });
-    // Desktops without a tray simply do not show the icon.
+    // Closing the window hides it, and the tray icon keeps the event loop alive. Desktops
+    // without a tray do not show the icon, and there closing the window ends the app.
     let tray = Tray::new().ok();
     if let Some(tray) = &tray {
         tray.set_power(ui.get_power());
@@ -196,9 +181,10 @@ fn wire_rooms(ui: &App, rooms: &Shared) {
         let (weak, rooms) = (ui.as_weak(), rooms.clone());
         move |create| {
             let ui = weak.unwrap();
-            let server = rooms.borrow().server.clone();
+            let server = rooms.borrow().server(ui.get_server() as usize).cloned();
             match new_room(&ui, server, create) {
                 Ok(invite) => {
+                    rooms.borrow_mut().prefer_server(&invite.server);
                     ui.set_room("".into());
                     ui.set_password("".into());
                     join(&ui, &rooms, invite);
@@ -250,23 +236,33 @@ fn wire_settings(ui: &App, rooms: &Shared) {
             rooms.save();
         }
     });
+    ui.on_load_server({
+        let (weak, rooms) = (ui.as_weak(), rooms.clone());
+        move |index| {
+            let (ui, rooms) = (weak.unwrap(), rooms.borrow());
+            let server = usize::try_from(index).ok().and_then(|i| rooms.server(i));
+            let (address, key) = server.map_or(("", ""), |s| (&s.address, s.key()));
+            ui.set_server_address(address.into());
+            ui.set_server_key(key.into());
+        }
+    });
     ui.on_save_server({
         let (weak, rooms) = (ui.as_weak(), rooms.clone());
-        move || {
+        move |index| {
             let ui = weak.unwrap();
             match Server::new(&ui.get_server_address(), &ui.get_server_key()) {
                 Ok(server) => {
-                    let first = rooms.borrow().server.is_none();
-                    set_server(&ui, &rooms, server);
-                    ui.invoke_server_saved(first);
+                    let index = usize::try_from(index).ok();
+                    let index = rooms.borrow_mut().save_server(index, server);
+                    ui.invoke_server_saved(index as i32);
                 }
                 Err(message) => ui.invoke_fail(message.into()),
             }
         }
     });
-    ui.on_discard_server({
-        let (weak, rooms) = (ui.as_weak(), rooms.clone());
-        move || show_server(&weak.unwrap(), &rooms)
+    ui.on_remove_server({
+        let rooms = rooms.clone();
+        move |index| rooms.borrow_mut().remove_server(index as usize)
     });
 }
 
@@ -312,7 +308,11 @@ fn open(ui: &App, rooms: &Shared, text: &str) {
     match Invite::parse(text) {
         Err(message) => ui.invoke_fail(message.into()),
         Ok(invite) if invite.room.is_empty() => {
-            set_server(ui, rooms, invite.server);
+            {
+                let mut rooms = rooms.borrow_mut();
+                rooms.prefer_server(&invite.server);
+                rooms.save();
+            }
             ui.invoke_go_home();
             ui.invoke_say("Сервер сохранён".into());
         }
@@ -320,33 +320,11 @@ fn open(ui: &App, rooms: &Shared, text: &str) {
             ui.invoke_fail("В файле нет пароля комнаты".into());
         }
         Ok(invite) => {
-            // A friend's server must not replace one's own.
-            if rooms.borrow().server.is_none() {
-                set_server(ui, rooms, invite.server.clone());
-            }
+            // A friend's server joins the list, but one's own stays first.
+            rooms.borrow_mut().save_server(None, invite.server.clone());
             join(ui, rooms, invite);
         }
     }
-}
-
-fn set_server(ui: &App, rooms: &Shared, server: Server) {
-    {
-        let mut rooms = rooms.borrow_mut();
-        rooms.server = Some(server);
-        rooms.save();
-    }
-    show_server(ui, rooms);
-}
-
-fn show_server(ui: &App, rooms: &Shared) {
-    let rooms = rooms.borrow();
-    let (address, key) = match &rooms.server {
-        Some(server) => (server.address.as_str(), server.key()),
-        None => ("", ""),
-    };
-    ui.set_server_address(address.into());
-    ui.set_server_key(key.into());
-    ui.set_has_server(rooms.server.is_some());
 }
 
 fn dialog(ui: &App) -> rfd::AsyncFileDialog {

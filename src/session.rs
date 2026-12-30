@@ -1,7 +1,7 @@
 //! Runs easytier-core for one room and reports what it sees.
 
 use std::{
-    fs::File,
+    fs::{self, File},
     io,
     net::TcpListener,
     path::{Path, PathBuf},
@@ -22,6 +22,7 @@ const TICK: Duration = Duration::from_millis(50);
 /// Friends usually appear within this time after the start.
 const SETTLING: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(20);
+const KEPT_IDS: usize = 8;
 
 /// Nobody looks at a minimized window, so the rooms are asked less often.
 pub static MINIMIZED: AtomicBool = AtomicBool::new(false);
@@ -168,6 +169,9 @@ fn watch(
     let mut answered = false;
     let mut connected = false;
     let mut asked: Option<Instant> = None;
+    let ids = log.with_extension("ids");
+    let saved = fs::read_to_string(&ids).unwrap_or_default();
+    let mut mine: Vec<String> = saved.lines().map(Into::into).collect();
     while !stop.load(Ordering::Relaxed) {
         if child.try_wait().is_ok_and(|status| status.is_some()) {
             return Err(format!("Сеть остановилась. Подробности: {}", log.display()));
@@ -180,7 +184,13 @@ fn watch(
             thread::sleep(TICK);
             continue;
         }
-        if let Some(snapshot) = query(bin, rpc) {
+        let known = mine.len();
+        if let Some(snapshot) = query(bin, rpc, &mut mine) {
+            if mine.len() > known {
+                // Without the file an old run may show up as a friend for a minute, no more.
+                let recent = &mine[mine.len().saturating_sub(KEPT_IDS)..];
+                let _ = fs::write(&ids, recent.join("\n"));
+            }
             answered = true;
             connected = !snapshot.my_ip.is_empty();
             on_event(Event::Update(snapshot));
@@ -204,7 +214,7 @@ fn pause(settled: bool, minimized: bool) -> Duration {
     })
 }
 
-fn query(bin: &Path, rpc: &str) -> Option<Snapshot> {
+fn query(bin: &Path, rpc: &str, mine: &mut Vec<String>) -> Option<Snapshot> {
     let mut command = Command::new(bin.join(platform::CLI));
     platform::hide_console(&mut command);
     let out = command
@@ -212,11 +222,20 @@ fn query(bin: &Path, rpc: &str) -> Option<Snapshot> {
         .stdin(Stdio::null())
         .output()
         .ok()?;
-    out.status.success().then(|| parse(&out.stdout))?
+    out.status.success().then(|| parse(&out.stdout, mine))?
 }
 
-fn parse(json: &[u8]) -> Option<Snapshot> {
+/// `mine` collects the ids this computer had in the room, a new one for every run. The relay
+/// remembers a finished run for a while, and it must not look like a friend.
+fn parse(json: &[u8], mine: &mut Vec<String>) -> Option<Snapshot> {
     let rows: Vec<Value> = serde_json::from_slice(json).ok()?;
+    for row in rows.iter().filter(|row| row["cost"] == "Local") {
+        if let Some(id) = row["id"].as_str()
+            && !mine.iter().any(|known| known == id)
+        {
+            mine.push(id.into());
+        }
+    }
     let mut snapshot = Snapshot::default();
     for row in &rows {
         let text = |key: &str| row[key].as_str().unwrap_or_default();
@@ -225,7 +244,7 @@ fn parse(json: &[u8]) -> Option<Snapshot> {
             snapshot.my_ip = ip.into();
         } else if text("hostname").starts_with("PublicServer_") {
             snapshot.relay_online = true;
-        } else if !ip.is_empty() {
+        } else if !ip.is_empty() && !mine.iter().any(|id| id == text("id")) {
             snapshot.peers.push(Peer {
                 name: text("hostname").into(),
                 ip: ip.into(),
@@ -279,7 +298,7 @@ mod tests {
             direct,
         };
         assert_eq!(
-            parse(json.as_bytes()).unwrap(),
+            parse(json.as_bytes(), &mut Vec::new()).unwrap(),
             Snapshot {
                 my_ip: "10.126.126.1".into(),
                 relay_online: true,
@@ -293,6 +312,24 @@ mod tests {
 
     #[test]
     fn rejects_garbage() {
-        assert_eq!(parse(b"error: connection refused"), None);
+        assert_eq!(parse(b"error: connection refused", &mut Vec::new()), None);
+    }
+
+    #[test]
+    fn earlier_runs_are_not_friends() {
+        let mut mine = Vec::new();
+        parse(
+            br#"[{"id":"1","ipv4":"10.64.0.1","cost":"Local"}]"#,
+            &mut mine,
+        );
+        let json = r#"[
+          {"id":"1","ipv4":"10.64.0.1","hostname":"Я","cost":"relay(2)"},
+          {"id":"3","ipv4":"10.64.0.3","hostname":"Я","cost":"p2p"},
+          {"id":"2","ipv4":"10.64.0.2","hostname":"Я","cost":"Local"}
+        ]"#;
+        let snapshot = parse(json.as_bytes(), &mut mine).unwrap();
+        let ips: Vec<_> = snapshot.peers.iter().map(|peer| &peer.ip).collect();
+        assert_eq!(ips, ["10.64.0.3"]);
+        assert_eq!(mine, ["1", "2"]);
     }
 }

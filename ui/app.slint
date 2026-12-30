@@ -1,16 +1,18 @@
 import { AboutSlint, ScrollView } from "std-widgets.slint";
 import { Body, Btn, Card, Field, Icon, Look, NavRow, Press, Soft, ThemeChoice, ThemePicker, Title } from "widgets.slint";
-import { HomeScene, LogoScene, LooseCable, PageHeader, PlugProgress } from "scene.slint";
+import { HomeScene, LogoScene, LooseCable, PageHeader, PlugProgress, TitleBar } from "scene.slint";
 import "fonts/Rubik-Regular.ttf";
 import "fonts/Rubik-Medium.ttf";
 import { PeerRow, RoomCard, RoomRow } from "room.slint";
+import { ServerLine, ServerRow } from "server.slint";
 
-export { PeerRow, RoomRow, ThemeChoice }
+export { PeerRow, RoomRow, ServerRow, ThemeChoice }
 
 enum Page {
     home,
     add,
     settings,
+    servers,
     server,
     about,
 }
@@ -51,16 +53,22 @@ export component App inherits Window {
     in-out property <string> password;
     in-out property <string> server-address;
     in-out property <string> server-key;
-    in property <bool> has-server;
+    // The first one is where a new room goes unless another is picked.
+    in property <[ServerRow]> servers;
+    property <bool> has-server: root.servers.length > 0;
+    in-out property <int> server;
+    // The server on the edit page, -1 for a new one.
+    property <int> edited: -1;
+    // The list of servers either picks one for a new room or leads to the edit page.
+    property <bool> picking;
     in property <string> version;
     in property <string> update-version;
     in-out property <bool> updating;
     // From 0 to 1, or below 0 while the size is unknown.
     in property <float> update-progress: -1;
-    out property <bool> dark: Look.dark;
     property <Page> page;
     property <bool> first-launch: root.rooms.length == 0 && !root.has-server;
-    property <length> scene-height: clamp(root.height - 336px, 140px, 240px);
+    property <length> scene-height: clamp(content.height - 336px, 140px, 240px);
     property <string> notice;
     property <bool> notice-is-error;
 
@@ -73,9 +81,10 @@ export component App inherits Window {
     callback open-file();
     callback nick-edited();
     callback choose-theme(theme: ThemeChoice);
-    callback save-server();
-    // Leaving the page without saving brings the saved values back.
-    callback discard-server();
+    // Fills the fields of the edit page; -1 empties them.
+    callback load-server(index: int);
+    callback save-server(index: int);
+    callback remove-server(index: int);
     // Core threads leave their news in a queue and ring here.
     callback events-ready();
     callback update-found(version: string, sha256: string);
@@ -83,18 +92,19 @@ export component App inherits Window {
     callback update-failed(message: string);
     callback restart(program: string);
     callback state-changed();
-    callback dark-changed();
 
     changed connected => { root.state-changed(); }
     changed power => { root.state-changed(); }
-    changed dark => { root.dark-changed(); }
 
     title: "Connecticus";
     icon: @image-url("../assets/logo-256.png");
     preferred-width: 400px;
-    preferred-height: 600px;
+    preferred-height: 632px;
     min-width: 340px;
-    min-height: 480px;
+    min-height: 568px;
+    // The title bar of the system would not match the sea, so the app draws its own.
+    no-frame: true;
+    resize-border-width: root.maximized ? 0px : 5px;
     background: Look.page;
     default-font-family: "Rubik";
     default-font-size: 14px;
@@ -112,9 +122,18 @@ export component App inherits Window {
         Look.choose(theme);
     }
 
-    // With the first server in place, the next step is a room.
-    public function server-saved(first: bool) {
-        root.go(first ? Page.add : Page.settings);
+    function edit-server(index: int) {
+        root.edited = index;
+        root.load-server(index);
+        root.go(Page.server);
+    }
+
+    // Someone who was making a room goes on with it, on the new server.
+    public function server-saved(index: int) {
+        if root.picking {
+            root.server = index;
+        }
+        root.go(root.picking ? Page.add : Page.servers);
     }
 
     public function say(text: string) {
@@ -157,391 +176,479 @@ export component App inherits Window {
         read-only: true;
     }
 
-    if root.updating: VerticalLayout {
-        LogoScene { height: root.scene-height; }
-        VerticalLayout {
-            padding: 24px;
-            padding-top: 32px;
-            spacing: 8px;
-            alignment: start;
-            Title {
-                text: (root.update-progress < 1 ? "Скачиваем версию " : "Ставим версию ") + root.update-version;
-                font-size: 22px;
-            }
-            Body {
-                text: "Программа перезапустится сама, комнаты останутся на месте.";
-                color: Look.soft;
-                wrap: word-wrap;
-            }
-            Rectangle { height: 24px; }
-            PlugProgress { progress: max(0, root.update-progress); }
-            if root.update-progress >= 0: Body {
-                text: floor(root.update-progress * 100) + "%";
-                color: Look.soft;
-            }
+    VerticalLayout {
+        TitleBar {
+            title: root.title;
+            maximized: root.maximized;
+            minimize => { root.minimized = true; }
+            maximize => { root.maximized = !root.maximized; }
+            close => { root.close(); }
         }
-    }
-
-    if !root.updating && root.page == Page.home && root.first-launch: VerticalLayout {
-        LogoScene {
-            height: root.scene-height;
-            has-settings: true;
-            settings => { root.go(Page.settings); }
-        }
-        VerticalLayout {
-            padding: 24px;
-            padding-top: 16px;
-            spacing: 8px;
-            Title {
-                text: "Друг прислал файл? Откройте его, и вы сразу окажетесь в комнате";
-                font-size: 18px;
-                wrap: word-wrap;
-            }
-            Rectangle { height: 8px; }
-            Field {
-                label: "Ваше имя";
-                value <=> root.nick;
-            }
-            Rectangle { vertical-stretch: 1; }
-            Btn {
-                text: "Открыть файл от друга";
-                primary: true;
-                clicked => { root.open-file(); }
-            }
-            Btn {
-                text: "Своя комната";
-                clicked => { root.go(Page.add); }
-            }
-        }
-    }
-
-    if !root.updating && root.page == Page.home && !root.first-launch: VerticalLayout {
-        HomeScene {
-            power: root.power;
-            rooms: root.rooms.length;
-            status: !root.power ? "Выключено" : root.connected ? "В сети" : "Включено";
-            detail: root.rooms.length == 0 ? "Комнат пока нет" : root.power ? "как " + root.nick : "Комнаты спят";
-            toggle => { root.toggle-power(); }
-            settings => { root.go(Page.settings); }
-        }
-        ScrollView {
-            vertical-stretch: 1;
-            VerticalLayout {
-                alignment: start;
-                padding-top: 12px;
-                padding-left: 52px;
-                padding-right: 16px;
-                padding-bottom: 16px;
-                spacing: 12px;
-                if root.rooms.length == 0: VerticalLayout {
-                    padding-top: 20px;
-                    padding-bottom: 12px;
-                    spacing: 4px;
-                    LooseCable { power: root.power; }
-                    Title { text: "Подключать пока нечего"; }
-                    Body {
-                        text: "Откройте файл от друга или создайте свою комнату.";
-                        color: Look.soft;
-                        wrap: word-wrap;
-                    }
-                }
-                for room[index] in root.rooms: RoomCard {
-                    room: room;
-                    nick: root.nick;
-                    power: root.power;
-                    index: index;
-                    total: root.rooms.length;
-                    narrow: root.width < 380px;
-                    toggle => { root.toggle-room(index); }
-                    save-file => { root.save-file(index); }
-                    remove => { root.remove-room(index); }
-                    copy(ip) => { root.copy(ip); }
-                    copy-invite => {
-                        root.copy(root.invite-text(index));
-                        root.say("Название и пароль скопированы");
-                    }
-                }
-                Btn {
-                    text: "Добавить комнату";
-                    icon: @image-url("icons/plus.svg");
-                    border-radius: 14px;
-                    clicked => { root.go(Page.add); }
-                }
-            }
-        }
-        if root.update-version != "": Rectangle {
-            height: 60px;
-            background: Look.card;
-            Rectangle {
-                y: 0px;
-                height: 1px;
-                background: Look.line;
-            }
-            HorizontalLayout {
-                padding: 8px;
-                padding-left: 20px;
-                Body {
-                    text: "Вышла версия " + root.update-version;
-                    horizontal-stretch: 1;
-                    vertical-alignment: center;
-                }
-                Btn {
-                    height: 44px;
-                    text: "Обновить";
-                    primary: true;
-                    clicked => { root.update(); }
-                }
-            }
-        }
-    }
-
-    if !root.updating && root.page == Page.add: VerticalLayout {
-        PageHeader {
-            title: "Новая комната";
-            back => { root.go-home(); }
-        }
-        VerticalLayout {
-            padding: 24px;
-            padding-top: 12px;
-            spacing: 20px;
-            Press {
-                label: "Открыть файл от друга";
-                height: 64px;
-                border-radius: 16px;
-                border-width: 1px;
-                border-color: Look.line;
-                background: self.hovered ? Look.hover : Look.card;
-                clicked => { root.open-file(); }
-                HorizontalLayout {
-                    padding-left: 16px;
-                    padding-right: 16px;
-                    spacing: 12px;
-                    VerticalLayout {
-                        alignment: center;
-                        Icon {
-                            width: 20px;
-                            height: 20px;
-                            source: @image-url("icons/file.svg");
-                            colorize: Look.text;
-                        }
-                    }
-                    Title {
-                        text: "Открыть файл от друга";
-                        font-size: 15px;
-                        horizontal-stretch: 1;
-                        vertical-alignment: center;
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Icon { source: @image-url("icons/next.svg"); }
-                    }
-                }
-            }
-            if root.has-server: Field {
-                label: "Название";
-                hint: "Например, пятница";
-                value <=> root.room;
-            }
-            if root.has-server: Field {
-                label: "Пароль";
-                hint: "Для новой комнаты можно не вводить";
-                input-type: InputType.password;
-                value <=> root.password;
-                accepted => { root.add-room(false); }
-            }
-            if !root.has-server: VerticalLayout {
-                spacing: 4px;
-                Title { text: "Для своей комнаты нужен сервер"; }
-                Body {
-                    text: "Он помогает компьютерам найти друг друга. Подойдёт любой VPS.";
-                    color: Look.soft;
-                    wrap: word-wrap;
-                }
-            }
-            Rectangle { vertical-stretch: 1; }
-            if root.has-server: HorizontalLayout {
-                spacing: 8px;
-                Btn {
-                    text: "Войти";
-                    horizontal-stretch: 1;
-                    clicked => { root.add-room(false); }
-                }
-                Btn {
-                    text: "Создать";
-                    primary: true;
-                    horizontal-stretch: 1;
-                    clicked => { root.add-room(true); }
-                }
-            }
-            if !root.has-server: Btn {
-                text: "Указать сервер";
-                primary: true;
-                clicked => { root.go(Page.server); }
-            }
-        }
-    }
-
-    if !root.updating && root.page == Page.settings: VerticalLayout {
-        PageHeader {
-            title: "Настройки";
-            back => {
-                root.nick-edited();
-                root.go-home();
-            }
-        }
-        ScrollView {
-            vertical-stretch: 1;
-            VerticalLayout {
-                alignment: start;
-                padding: 24px;
-                padding-top: 12px;
-                spacing: 24px;
-                Field {
-                    label: "Имя, которое видят друзья";
-                    value <=> root.nick;
-                    accepted => { root.nick-edited(); }
-                }
+        content := Rectangle {
+            if root.updating: VerticalLayout {
+                LogoScene { height: root.scene-height; }
                 VerticalLayout {
+                    padding: 24px;
+                    padding-top: 32px;
                     spacing: 8px;
-                    Soft { text: "Оформление"; }
-                    ThemePicker {
-                        choice: root.theme;
-                        chosen(theme) => { root.choose-theme(theme); }
-                    }
-                }
-                Card {
-                    VerticalLayout {
-                        padding: 4px;
-                        NavRow {
-                            title: "Сервер";
-                            value: root.has-server ? root.server-address : "Не указан";
-                            clicked => {
-                                root.nick-edited();
-                                root.go(Page.server);
-                            }
-                        }
-                        NavRow {
-                            title: "О программе";
-                            value: "Версия " + root.version;
-                            clicked => {
-                                root.nick-edited();
-                                root.go(Page.about);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if !root.updating && root.page == Page.server: VerticalLayout {
-        PageHeader {
-            title: "Сервер";
-            back => {
-                root.discard-server();
-                root.go(Page.settings);
-            }
-        }
-        VerticalLayout {
-            padding: 24px;
-            padding-top: 12px;
-            spacing: 20px;
-            Body {
-                text: "На нём создаются новые комнаты. Друзьям эти данные вводить не нужно: они попадут в файл приглашения.";
-                color: Look.soft;
-                wrap: word-wrap;
-            }
-            Field {
-                label: "Адрес";
-                hint: "203.0.113.1:11010";
-                value <=> root.server-address;
-            }
-            Field {
-                label: "Ключ";
-                hint: "Если сервер его требует";
-                value <=> root.server-key;
-                accepted => { root.save-server(); }
-            }
-            Rectangle { vertical-stretch: 1; }
-            Btn {
-                text: "Сохранить";
-                primary: true;
-                clicked => { root.save-server(); }
-            }
-        }
-    }
-
-    if !root.updating && root.page == Page.about: VerticalLayout {
-        PageHeader {
-            title: "О программе";
-            back => { root.go(Page.settings); }
-        }
-        ScrollView {
-            vertical-stretch: 1;
-            VerticalLayout {
-                alignment: start;
-                padding: 24px;
-                padding-top: 12px;
-                spacing: 16px;
-                VerticalLayout {
-                    spacing: 4px;
+                    alignment: start;
                     Title {
-                        text: "Connecticus " + root.version;
+                        text: (root.update-progress < 1 ? "Скачиваем версию " : "Ставим версию ") + root.update-version;
                         font-size: 22px;
                     }
                     Body {
-                        text: "Локальная сеть для игр с друзьями";
+                        text: "Программа перезапустится сама, комнаты останутся на месте.";
+                        color: Look.soft;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 24px; }
+                    PlugProgress { progress: max(0, root.update-progress); }
+                    if root.update-progress >= 0: Body {
+                        text: floor(root.update-progress * 100) + "%";
                         color: Look.soft;
                     }
                 }
-                Card {
+            }
+
+            if !root.updating && root.page == Page.home && root.first-launch: VerticalLayout {
+                LogoScene {
+                    height: root.scene-height;
+                    has-settings: true;
+                    settings => { root.go(Page.settings); }
+                }
+                VerticalLayout {
+                    padding: 24px;
+                    padding-top: 16px;
+                    spacing: 8px;
+                    Title {
+                        text: "Друг прислал файл? Откройте его, и вы сразу окажетесь в комнате";
+                        font-size: 18px;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { height: 8px; }
+                    Field {
+                        label: "Ваше имя";
+                        value <=> root.nick;
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    Btn {
+                        text: "Открыть файл от друга";
+                        primary: true;
+                        clicked => { root.open-file(); }
+                    }
+                    Btn {
+                        text: "Своя комната";
+                        clicked => { root.go(Page.add); }
+                    }
+                }
+            }
+
+            if !root.updating && root.page == Page.home && !root.first-launch: VerticalLayout {
+                HomeScene {
+                    power: root.power;
+                    rooms: root.rooms.length;
+                    status: !root.power ? "Выключено" : root.connected ? "В сети" : "Включено";
+                    detail: root.rooms.length == 0 ? "Комнат пока нет" : root.power ? "как " + root.nick : "Комнаты спят";
+                    toggle => { root.toggle-power(); }
+                    settings => { root.go(Page.settings); }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
                     VerticalLayout {
-                        padding: 16px;
-                        spacing: 4px;
-                        Title {
-                            text: "EasyTier";
-                            font-size: 14px;
+                        alignment: start;
+                        padding-top: 12px;
+                        padding-left: 52px;
+                        padding-right: 16px;
+                        padding-bottom: 16px;
+                        spacing: 12px;
+                        if root.rooms.length == 0: VerticalLayout {
+                            padding-top: 20px;
+                            padding-bottom: 12px;
+                            spacing: 4px;
+                            LooseCable { power: root.power; }
+                            Title { text: "Подключать пока нечего"; }
+                            Body {
+                                text: "Откройте файл от друга или создайте свою комнату.";
+                                color: Look.soft;
+                                wrap: word-wrap;
+                            }
                         }
+                        for room[index] in root.rooms: RoomCard {
+                            room: room;
+                            nick: root.nick;
+                            power: root.power;
+                            index: index;
+                            total: root.rooms.length;
+                            narrow: root.width < 380px;
+                            toggle => { root.toggle-room(index); }
+                            save-file => { root.save-file(index); }
+                            remove => { root.remove-room(index); }
+                            copy(ip) => { root.copy(ip); }
+                            copy-invite => {
+                                root.copy(root.invite-text(index));
+                                root.say("Название и пароль скопированы");
+                            }
+                        }
+                        Btn {
+                            text: "Добавить комнату";
+                            icon: @image-url("icons/plus.svg");
+                            border-radius: 14px;
+                            clicked => { root.go(Page.add); }
+                        }
+                    }
+                }
+                if root.update-version != "": Rectangle {
+                    height: 60px;
+                    background: Look.card;
+                    Rectangle {
+                        y: 0px;
+                        height: 1px;
+                        background: Look.line;
+                    }
+                    HorizontalLayout {
+                        padding: 8px;
+                        padding-left: 20px;
                         Body {
-                            text: "Соединяет компьютеры в сеть. Лицензия LGPL-3.0, github.com/EasyTier/EasyTier";
+                            text: "Вышла версия " + root.update-version;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                        }
+                        Btn {
+                            height: 44px;
+                            text: "Обновить";
+                            primary: true;
+                            clicked => { root.update(); }
+                        }
+                    }
+                }
+            }
+
+            if !root.updating && root.page == Page.add: VerticalLayout {
+                PageHeader {
+                    title: "Новая комната";
+                    back => { root.go-home(); }
+                }
+                VerticalLayout {
+                    padding: 24px;
+                    padding-top: 12px;
+                    spacing: 20px;
+                    Press {
+                        label: "Открыть файл от друга";
+                        height: 64px;
+                        border-radius: 16px;
+                        border-width: 1px;
+                        border-color: Look.line;
+                        background: self.hovered ? Look.hover : Look.card;
+                        clicked => { root.open-file(); }
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 16px;
+                            spacing: 12px;
+                            VerticalLayout {
+                                alignment: center;
+                                Icon {
+                                    width: 20px;
+                                    height: 20px;
+                                    source: @image-url("icons/file.svg");
+                                    colorize: Look.text;
+                                }
+                            }
+                            Title {
+                                text: "Открыть файл от друга";
+                                font-size: 15px;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                Icon { source: @image-url("icons/next.svg"); }
+                            }
+                        }
+                    }
+                    if root.has-server: Field {
+                        label: "Название";
+                        hint: "Например, пятница";
+                        value <=> root.room;
+                    }
+                    if root.has-server: Field {
+                        label: "Пароль";
+                        hint: "Для новой комнаты можно не вводить";
+                        input-type: InputType.password;
+                        value <=> root.password;
+                        accepted => { root.add-room(false); }
+                    }
+                    if root.has-server: Card {
+                        VerticalLayout {
+                            padding: 4px;
+                            NavRow {
+                                title: "Сервер";
+                                value: root.servers[root.server].address;
+                                clicked => {
+                                    root.picking = true;
+                                    root.go(Page.servers);
+                                }
+                            }
+                        }
+                    }
+                    if !root.has-server: VerticalLayout {
+                        spacing: 4px;
+                        Title { text: "Для своей комнаты нужен сервер"; }
+                        Body {
+                            text: "Он помогает компьютерам найти друг друга. Подойдёт любой VPS.";
                             color: Look.soft;
                             wrap: word-wrap;
                         }
                     }
-                }
-                Card {
-                    VerticalLayout {
-                        padding: 16px;
-                        alignment: center;
-                        HorizontalLayout {
-                            alignment: center;
-                            AboutSlint { width: 200px; }
+                    Rectangle { vertical-stretch: 1; }
+                    if root.has-server: HorizontalLayout {
+                        spacing: 8px;
+                        Btn {
+                            text: "Войти";
+                            horizontal-stretch: 1;
+                            clicked => { root.add-room(false); }
                         }
+                        Btn {
+                            text: "Создать";
+                            primary: true;
+                            horizontal-stretch: 1;
+                            clicked => { root.add-room(true); }
+                        }
+                    }
+                    if !root.has-server: Btn {
+                        text: "Указать сервер";
+                        primary: true;
+                        clicked => {
+                        root.picking = true;
+                        root.edit-server(-1);
+                    }
+                    }
+                }
+            }
+
+            if !root.updating && root.page == Page.settings: VerticalLayout {
+                PageHeader {
+                    title: "Настройки";
+                    back => {
+                        root.nick-edited();
+                        root.go-home();
+                    }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 24px;
+                        padding-top: 12px;
+                        spacing: 24px;
+                        Field {
+                            label: "Имя, которое видят друзья";
+                            value <=> root.nick;
+                            accepted => { root.nick-edited(); }
+                        }
+                        VerticalLayout {
+                            spacing: 8px;
+                            Soft { text: "Оформление"; }
+                            ThemePicker {
+                                choice: root.theme;
+                                chosen(theme) => { root.choose-theme(theme); }
+                            }
+                        }
+                        Card {
+                            VerticalLayout {
+                                padding: 4px;
+                                NavRow {
+                                    title: "Серверы";
+                                    value: root.servers.length > 1 ? root.servers.length : root.has-server ? root.servers[0].address : "Не указаны";
+                                    clicked => {
+                                        root.nick-edited();
+                                        root.picking = false;
+                                        root.go(Page.servers);
+                                    }
+                                }
+                                NavRow {
+                                    title: "О программе";
+                                    value: "Версия " + root.version;
+                                    clicked => {
+                                        root.nick-edited();
+                                        root.go(Page.about);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !root.updating && root.page == Page.servers: VerticalLayout {
+                PageHeader {
+                    title: root.picking ? "Выбор сервера" : "Серверы";
+                    back => { root.go(root.picking ? Page.add : Page.settings); }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 24px;
+                        padding-top: 12px;
+                        spacing: 16px;
+                        Body {
+                            text: root.picking ? "На каком сервере будет комната?" : "Каждая комната живёт на своём сервере. Друзьям эти данные вводить не нужно: они попадут в файл приглашения.";
+                            color: Look.soft;
+                            wrap: word-wrap;
+                        }
+                        if root.has-server: Card {
+                            VerticalLayout {
+                                padding: 4px;
+                                for server[index] in root.servers: ServerLine {
+                                    address: server.address;
+                                    rooms: server.rooms;
+                                    picking: root.picking;
+                                    picked: index == root.server;
+                                    clicked => {
+                                        if root.picking {
+                                            root.server = index;
+                                            root.go(Page.add);
+                                        } else {
+                                            root.edit-server(index);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Btn {
+                            text: "Добавить сервер";
+                            icon: @image-url("icons/plus.svg");
+                            clicked => { root.edit-server(-1); }
+                        }
+                    }
+                }
+            }
+
+            if !root.updating && root.page == Page.server: VerticalLayout {
+                PageHeader {
+                    title: root.edited < 0 ? "Новый сервер" : "Сервер";
+                    back => { root.go(root.picking && !root.has-server ? Page.add : Page.servers); }
+                }
+                VerticalLayout {
+                    padding: 24px;
+                    padding-top: 12px;
+                    spacing: 20px;
+                    Body {
+                        text: root.edited < 0 ? "Подойдёт любой VPS. Адрес и ключ покажет скрипт установки сервера." : "Изменения подействуют на новые комнаты. Те, что уже есть, останутся на прежнем адресе.";
+                        color: Look.soft;
+                        wrap: word-wrap;
+                    }
+                    Field {
+                        label: "Адрес";
+                        hint: "203.0.113.1:11010";
+                        value <=> root.server-address;
+                    }
+                    Field {
+                        label: "Ключ";
+                        hint: "Если сервер его требует";
+                        value <=> root.server-key;
+                        accepted => { root.save-server(root.edited); }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        if root.edited >= 0: Btn {
+                            text: "Убрать";
+                            horizontal-stretch: 1;
+                            clicked => {
+                                root.remove-server(root.edited);
+                                root.go(Page.servers);
+                            }
+                        }
+                        Btn {
+                            text: "Сохранить";
+                            primary: true;
+                            horizontal-stretch: 1;
+                            clicked => { root.save-server(root.edited); }
+                        }
+                    }
+                }
+            }
+
+            if !root.updating && root.page == Page.about: VerticalLayout {
+                PageHeader {
+                    title: "О программе";
+                    back => { root.go(Page.settings); }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 24px;
+                        padding-top: 12px;
+                        spacing: 16px;
+                        VerticalLayout {
+                            spacing: 4px;
+                            Title {
+                                text: "Connecticus " + root.version;
+                                font-size: 22px;
+                            }
+                            Body {
+                                text: "Локальная сеть для игр с друзьями";
+                                color: Look.soft;
+                            }
+                        }
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
+                                spacing: 4px;
+                                Title {
+                                    text: "EasyTier";
+                                    font-size: 14px;
+                                }
+                                Body {
+                                    text: "Соединяет компьютеры в сеть. Лицензия LGPL-3.0, github.com/EasyTier/EasyTier";
+                                    color: Look.soft;
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
+                                alignment: center;
+                                HorizontalLayout {
+                                    alignment: center;
+                                    AboutSlint { width: 200px; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Sits above the bottom button of every page.
+            if root.notice != "": Rectangle {
+                x: 24px;
+                y: parent.height - self.height - 84px;
+                width: parent.width - 48px;
+                height: message.preferred-height;
+                border-radius: 12px;
+                background: Look.ink;
+                border-width: 1px;
+                border-color: #fff3ea24;
+                message := VerticalLayout {
+                    padding: 16px;
+                    Body {
+                        text: root.notice;
+                        color: root.notice-is-error ? #ff9f88 : Look.foam;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                        accessible-label: self.text;
                     }
                 }
             }
         }
     }
 
-    // Sits above the bottom button of every page.
-    if root.notice != "": Rectangle {
-        x: 24px;
-        y: parent.height - self.height - 84px;
-        width: parent.width - 48px;
-        height: message.preferred-height;
-        border-radius: 12px;
-        background: Look.ink;
+    // The system draws no frame, so a light window needs an edge on a light desktop.
+    if !root.maximized: Rectangle {
         border-width: 1px;
-        border-color: #fff3ea24;
-        message := VerticalLayout {
-            padding: 16px;
-            Body {
-                text: root.notice;
-                color: root.notice-is-error ? #ff9f88 : Look.foam;
-                wrap: word-wrap;
-                accessible-role: text;
-                accessible-label: self.text;
-            }
-        }
+        border-color: Look.sea;
     }
 }

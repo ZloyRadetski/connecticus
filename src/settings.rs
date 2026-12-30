@@ -16,8 +16,8 @@ pub struct Settings {
     pub nick: String,
     pub theme: ThemeChoice,
     pub power: bool,
-    /// Where new rooms are created. Every room remembers its own server.
-    pub server: Option<Server>,
+    /// Where rooms can be created, the last used one first. Every room remembers its own server.
+    pub servers: Vec<Server>,
     pub rooms: Vec<(Invite, bool)>,
 }
 
@@ -49,6 +49,14 @@ fn parse(text: &str) -> Settings {
     let json: Value = serde_json::from_str(text).unwrap_or_default();
     let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
     let server = |value: &Value| Server::new(&text(&value["server"]), &text(&value["key"])).ok();
+    let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let mut servers: Vec<Server> = list(&json["servers"]).iter().filter_map(server).collect();
+    // Up to version 0.3.0 there was one server for new rooms, and the rooms had their own.
+    if json["servers"].is_null() {
+        for known in list(&json["rooms"]).iter().chain([&json]).rev() {
+            servers.extend(server(known).filter(|server| !servers.contains(server)));
+        }
+    }
     Settings {
         nick: text(&json["nick"]),
         theme: THEMES
@@ -56,11 +64,9 @@ fn parse(text: &str) -> Settings {
             .find(|(_, name)| json["theme"] == *name)
             .map_or(ThemeChoice::System, |(theme, _)| *theme),
         power: json["power"].as_bool().unwrap_or(true),
-        server: server(&json),
-        rooms: json["rooms"]
-            .as_array()
-            .into_iter()
-            .flatten()
+        servers,
+        rooms: list(&json["rooms"])
+            .iter()
             .filter_map(|room| {
                 let invite = Invite {
                     server: server(room)?,
@@ -91,12 +97,16 @@ fn to_text(settings: &Settings) -> String {
             })
         })
         .collect();
+    let servers: Vec<Value> = settings
+        .servers
+        .iter()
+        .map(|server| json!({ "server": server.address, "key": server.key() }))
+        .collect();
     let json = json!({
         "nick": settings.nick,
         "theme": theme,
         "power": settings.power,
-        "server": settings.server.as_ref().map(|server| &server.address),
-        "key": settings.server.as_ref().map(Server::key),
+        "servers": servers,
         "rooms": rooms,
     });
     format!("{json:#}\n")
@@ -118,17 +128,29 @@ mod tests {
             nick: "Вася".into(),
             theme: ThemeChoice::Dark,
             power: false,
-            server: Some(server),
+            servers: vec![server, Server::new("play.example.org", "").unwrap()],
             rooms: vec![(room("Пятница"), true), (room("Суббота"), false)],
         };
         assert_eq!(parse(&to_text(&settings)), settings);
     }
 
     #[test]
+    fn servers_of_old_versions_are_kept() {
+        let settings = parse(
+            r#"{"server":"a:1","key":null,"rooms":[
+                {"server":"b:1","room":"x"},{"server":"a:1","room":"y"},{"server":"b:1","room":"z"}]}"#,
+        );
+        let server = |address| Server::new(address, "").unwrap();
+        assert_eq!(settings.servers, [server("a:1"), server("b:1")]);
+        // Without a server the old versions wrote null.
+        assert!(parse(r#"{"server":null,"key":null}"#).servers.is_empty());
+    }
+
+    #[test]
     fn damaged_files_give_defaults() {
         for text in ["", "{", "[]", r#"{"rooms":[{"server":"a b"}],"theme":7}"#] {
             let settings = parse(text);
-            assert!(settings.power && settings.rooms.is_empty() && settings.server.is_none());
+            assert!(settings.power && settings.rooms.is_empty() && settings.servers.is_empty());
             assert_eq!(settings.theme, ThemeChoice::System);
         }
     }
