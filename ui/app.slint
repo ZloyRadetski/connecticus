@@ -1,5 +1,5 @@
 import { AboutSlint, ScrollView } from "std-widgets.slint";
-import { Body, Btn, Card, Field, Icon, Look, NavRow, Press, Soft, ThemeChoice, ThemePicker, Title } from "widgets.slint";
+import { Body, Btn, Card, Field, Icon, Look, NavRow, Press, Soft, SwitchRow, ThemeChoice, ThemePicker, Title } from "widgets.slint";
 import { HomeScene, LogoScene, LooseCable, PageHeader, PlugProgress, TitleBar } from "scene.slint";
 import "fonts/Rubik-Regular.ttf";
 import "fonts/Rubik-Medium.ttf";
@@ -61,6 +61,8 @@ export component App inherits Window {
     property <int> edited: -1;
     // The list of servers either picks one for a new room or leads to the edit page.
     property <bool> picking;
+    // Whether the system starts the app at login.
+    in property <bool> autostart;
     in property <string> version;
     in property <string> update-version;
     in-out property <bool> updating;
@@ -80,6 +82,7 @@ export component App inherits Window {
     callback add-room(create: bool);
     callback open-file();
     callback nick-edited();
+    callback toggle-autostart();
     callback choose-theme(theme: ThemeChoice);
     // Fills the fields of the edit page; -1 empties them.
     callback load-server(index: int);
@@ -456,6 +459,12 @@ export component App inherits Window {
                         Card {
                             VerticalLayout {
                                 padding: 4px;
+                                SwitchRow {
+                                    title: "Автозапуск";
+                                    note: "При входе, сразу в трей";
+                                    checked: root.autostart;
+                                    toggled => { root.toggle-autostart(); }
+                                }
                                 NavRow {
                                     title: "Серверы";
                                     value: root.servers.length > 1 ? root.servers.length : root.has-server ? root.servers[0].address : "Не указаны";

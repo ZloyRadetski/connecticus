@@ -293,7 +293,13 @@ mod tests {
         let home = folder("release");
         let new = download(&release, &home.join("work"), |_| {}).unwrap();
         let core = home.join(platform::CORE);
-        fs::copy(new.join(platform::CORE), &core).unwrap();
+        // On Windows the core does not start without the libraries next to it.
+        for entry in fs::read_dir(&new).unwrap() {
+            let entry = entry.unwrap();
+            if entry.path().is_file() {
+                fs::copy(entry.path(), home.join(entry.file_name())).unwrap();
+            }
+        }
         // Keeps running like the program that updates itself.
         let mut running = Command::new(&core)
             .args(["--no-tun", "true", "--listeners", "tcp://127.0.0.1:0"])

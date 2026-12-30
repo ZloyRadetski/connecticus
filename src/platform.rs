@@ -6,11 +6,13 @@ pub use imp::*;
 mod imp {
     use std::{
         ffi::CString,
-        fs::{File, OpenOptions},
+        fs::{self, File, OpenOptions},
         io,
         os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
-        path::Path,
+        path::{Path, PathBuf},
         process::{Child, Command, Stdio},
+        thread,
+        time::Duration,
     };
 
     pub const CORE: &str = "easytier-core";
@@ -68,6 +70,87 @@ kill $guard"#;
     /// install.sh registers the file type.
     pub fn register_file_type() {}
 
+    /// At login the app may start before the panel that shows tray icons.
+    pub fn wait_for_tray() -> bool {
+        const TRAY: &str = "org.kde.StatusNotifierWatcher";
+        const BUS: &str = "org.freedesktop.DBus";
+        let Ok(bus) = zbus::blocking::Connection::session() else {
+            return false;
+        };
+        for _ in 0..60 {
+            let answer = bus.call_method(
+                Some(BUS),
+                "/org/freedesktop/DBus",
+                Some(BUS),
+                "NameHasOwner",
+                &TRAY,
+            );
+            if answer.is_ok_and(|a| a.body().deserialize().unwrap_or(false)) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(500));
+        }
+        false
+    }
+
+    pub fn autostart() -> bool {
+        autostart_file().is_some_and(|file| starts(&file))
+    }
+
+    pub fn set_autostart(on: bool) -> io::Result<()> {
+        let file = autostart_file().ok_or(io::ErrorKind::NotFound)?;
+        let exe = std::env::current_exe()?;
+        // Linux adds this when the program file was replaced by an update.
+        let exe = exe.to_string_lossy();
+        write_autostart(&file, exe.trim_end_matches(" (deleted)"), on)
+    }
+
+    fn autostart_file() -> Option<PathBuf> {
+        let var = |key| std::env::var_os(key).filter(|v| !v.is_empty());
+        let config = var("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(PathBuf::from(var("HOME")?).join(".config")))?;
+        Some(config.join("autostart/connecticus.desktop"))
+    }
+
+    /// Desktops switch an entry off with a line of their own instead of deleting the file.
+    fn starts(file: &Path) -> bool {
+        fs::read_to_string(file).is_ok_and(|text| {
+            !text
+                .lines()
+                .any(|line| matches!(line, "Hidden=true" | "X-GNOME-Autostart-enabled=false"))
+        })
+    }
+
+    fn write_autostart(file: &Path, exe: &str, on: bool) -> io::Result<()> {
+        if !on {
+            return match fs::remove_file(file) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        }
+        // Quoting rules of desktop entries: once for the argument, once more for the line.
+        let mut quoted = String::new();
+        for c in exe.chars() {
+            match c {
+                '"' | '`' | '$' => quoted.extend(['\\', '\\', c]),
+                '\\' => quoted.push_str(r"\\\\"),
+                '%' => quoted.push_str("%%"),
+                _ => quoted.push(c),
+            }
+        }
+        let text = format!(
+            "[Desktop Entry]\nType=Application\nName=Connecticus\nIcon=connecticus\n\
+             TryExec={}\nExec=\"{quoted}\" {}\n",
+            exe.replace('\\', r"\\"),
+            crate::IN_TRAY,
+        );
+        if let Some(dir) = file.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(file, text)
+    }
+
     pub fn private_file(path: &Path) -> io::Result<File> {
         OpenOptions::new()
             .write(true)
@@ -76,12 +159,38 @@ kill $guard"#;
             .mode(0o600)
             .open(path)
     }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn autostart_turns_on_and_off() {
+            let dir = std::env::temp_dir().join(format!("connecticus-auto-{}", std::process::id()));
+            let file = dir.join("autostart/connecticus.desktop");
+            write_autostart(&file, "/opt/a b/$c%", true).unwrap();
+            assert!(starts(&file));
+            let text = fs::read_to_string(&file).unwrap();
+            assert!(
+                text.contains("\nExec=\"/opt/a b/\\\\$c%%\" --tray\n"),
+                "{text}"
+            );
+            assert!(text.contains("\nTryExec=/opt/a b/$c%\n"), "{text}");
+            fs::write(&file, text + "Hidden=true\n").unwrap();
+            assert!(!starts(&file));
+            for _ in 0..2 {
+                write_autostart(&file, "", false).unwrap();
+                assert!(!file.exists());
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
 }
 
 #[cfg(windows)]
 mod imp {
     use std::{
-        fs::File,
+        fs::{self, File},
         io,
         os::windows::{io::AsRawHandle, process::CommandExt},
         path::Path,
@@ -188,7 +297,113 @@ mod imp {
         }
     }
 
+    /// Windows itself puts the icon back as soon as there is a taskbar.
+    pub fn wait_for_tray() -> bool {
+        true
+    }
+
+    // Windows does not start programs that ask for administrator rights from the usual
+    // autostart places, but the task scheduler does.
+    const TASK: &str = "Connecticus";
+
+    pub fn autostart() -> bool {
+        let query = system_command("schtasks")
+            .args(["/Query", "/XML", "/TN", TASK])
+            .output();
+        // Someone may have switched the task off in the scheduler.
+        let on = query.is_ok_and(|out| {
+            out.status.success()
+                && !String::from_utf8_lossy(&out.stdout).contains("<Enabled>false</Enabled>")
+        });
+        if on {
+            // The folder of the program may have been moved.
+            let _ = set_autostart(true);
+        }
+        on
+    }
+
+    pub fn set_autostart(on: bool) -> io::Result<()> {
+        let mut command = system_command("schtasks");
+        if !on {
+            command.args(["/Delete", "/F", "/TN", TASK]);
+            return run(command);
+        }
+        let var = |key| std::env::var(key).unwrap_or_default();
+        let user = format!(r"{}\{}", var("USERDOMAIN"), var("USERNAME"));
+        let exe = std::env::current_exe()?;
+        let file = crate::data_dir().join("autostart.xml");
+        let text: Vec<u8> = task(&exe.to_string_lossy(), &user)
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        fs::write(&file, text)?;
+        command
+            .args(["/Create", "/F", "/TN", TASK, "/XML"])
+            .arg(&file);
+        let result = run(command);
+        let _ = fs::remove_file(file);
+        result
+    }
+
+    fn run(mut command: Command) -> io::Result<()> {
+        let out = command.output()?;
+        if out.status.success() {
+            return Ok(());
+        }
+        Err(io::Error::other(
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ))
+    }
+
+    /// By default a task waits for mains power, is killed after three days and gets a low
+    /// priority. None of that suits a network for games.
+    fn task(exe: &str, user: &str) -> String {
+        let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
+        let (exe, user, argument) = (escape(exe), escape(user), crate::IN_TRAY);
+        format!(
+            "\u{feff}<?xml version=\"1.0\" encoding=\"UTF-16\"?>
+<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">
+  <Triggers>
+    <LogonTrigger><UserId>{user}</UserId></LogonTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id=\"Author\">
+      <UserId>{user}</UserId>
+      <LogonType>InteractiveToken</LogonType>
+      <RunLevel>HighestAvailable</RunLevel>
+    </Principal>
+  </Principals>
+  <Settings>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
+    <Priority>5</Priority>
+  </Settings>
+  <Actions Context=\"Author\">
+    <Exec><Command>{exe}</Command><Arguments>{argument}</Arguments></Exec>
+  </Actions>
+</Task>
+"
+        )
+    }
+
     pub fn private_file(path: &Path) -> io::Result<File> {
         File::create(path)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        #[ignore = "changes the task scheduler"]
+        fn autostart_turns_on_and_off() {
+            fs::create_dir_all(crate::data_dir()).unwrap();
+            assert!(!autostart());
+            set_autostart(true).unwrap();
+            assert!(autostart());
+            set_autostart(false).unwrap();
+            assert!(!autostart());
+        }
     }
 }

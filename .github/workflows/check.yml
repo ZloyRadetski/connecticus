@@ -20,4 +20,5 @@ jobs:
         run: sudo apt-get update -q && sudo apt-get install -yq libfontconfig-dev
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      # The ignored ones download the published release, as the release workflow does.
+      - run: cargo test --locked -- --include-ignored

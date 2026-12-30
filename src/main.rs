@@ -28,22 +28,30 @@ use slint::{ComponentHandle, Timer, TimerMode};
 slint::include_modules!();
 
 const MIN_PASSWORD: usize = 6;
+/// The argument the system starts the app with at login: no window, only the tray icon.
+pub const IN_TRAY: &str = "--tray";
 
 type Shared = Rc<RefCell<Rooms>>;
 
 fn main() -> Result<(), slint::PlatformError> {
     let _ = fs::create_dir_all(data_dir());
+    let argument = std::env::args_os().nth(1);
+    let mut in_tray = argument.as_deref().is_some_and(|a| a == IN_TRAY);
     // Opening a file while the app is running hands the file over to the running window.
-    let opened = std::env::args_os().nth(1).map(|path| {
+    let opened = argument.filter(|_| !in_tray).map(|path| {
         // An unreadable file becomes a text that the window will reject with a message.
         invite::read(Path::new(&path)).unwrap_or_default()
     });
     let Ok(lock) = lock() else {
-        hand_over(opened);
+        if !in_tray {
+            hand_over(opened);
+        }
         return Ok(());
     };
     let lock = Rc::new(RefCell::new(lock));
     platform::register_file_type();
+    // Without a tray icon there would be no way to reach a hidden window.
+    in_tray = in_tray && platform::wait_for_tray();
 
     let ui = App::new()?;
     let _ = slint::set_xdg_app_id("connecticus");
@@ -153,7 +161,11 @@ fn main() -> Result<(), slint::PlatformError> {
         let _ = tray.show();
     }
 
-    let result = ui.run();
+    let result = if in_tray {
+        slint::run_event_loop()
+    } else {
+        ui.run()
+    };
     rooms.borrow_mut().rename(nick(&ui));
     let sessions = rooms.borrow_mut().take_sessions();
     rooms::wait(sessions);
@@ -234,6 +246,23 @@ fn wire_settings(ui: &App, rooms: &Shared) {
             let mut rooms = rooms.borrow_mut();
             rooms.theme = theme;
             rooms.save();
+        }
+    });
+    // The system knows whether it starts the app, so the settings file does not repeat it.
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        let on = platform::autostart();
+        let _ = weak.upgrade_in_event_loop(move |ui| ui.set_autostart(on));
+    });
+    ui.on_toggle_autostart({
+        let weak = ui.as_weak();
+        move || {
+            let ui = weak.unwrap();
+            let on = !ui.get_autostart();
+            match platform::set_autostart(on) {
+                Ok(()) => ui.set_autostart(on),
+                Err(_) => ui.invoke_fail("Не удалось изменить автозапуск".into()),
+            }
         }
     });
     ui.on_load_server({
