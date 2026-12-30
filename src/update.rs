@@ -4,6 +4,8 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    thread,
+    time::Duration,
 };
 
 use sha2::{Digest, Sha256};
@@ -42,7 +44,7 @@ pub fn check() -> Option<Release> {
 }
 
 /// Downloads the release into `dir` and unpacks it there. Returns the unpacked folder.
-fn download(release: &Release, dir: &Path) -> Result<PathBuf, String> {
+fn download(release: &Release, dir: &Path, progress: impl Fn(f32)) -> Result<PathBuf, String> {
     let text = |e: io::Error| format!("Не удалось сохранить обновление: {e}");
     if dir.exists() {
         fs::remove_dir_all(dir).map_err(text)?;
@@ -50,12 +52,7 @@ fn download(release: &Release, dir: &Path) -> Result<PathBuf, String> {
     fs::create_dir_all(dir).map_err(text)?;
     let archive = dir.join(ARCHIVE);
     let url = format!("{RELEASES}/download/v{}/{ARCHIVE}", release.version);
-    let ok = curl(&url, 900)
-        .arg("-o")
-        .arg(&archive)
-        .status()
-        .is_ok_and(|s| s.success());
-    if !ok {
+    if !fetch(&url, &archive, &dir.join("headers"), progress).unwrap_or(false) {
         return Err("Не удалось скачать обновление. Проверьте интернет.".into());
     }
     let digest: String = Sha256::digest(fs::read(&archive).map_err(text)?)
@@ -74,12 +71,43 @@ fn download(release: &Release, dir: &Path) -> Result<PathBuf, String> {
     Ok(dir.join("Connecticus"))
 }
 
+/// Reports the loaded share, from 0 to 1, as long as the server tells the size.
+fn fetch(url: &str, file: &Path, headers: &Path, progress: impl Fn(f32)) -> io::Result<bool> {
+    let mut curl = curl(url, 900)
+        .arg("-o")
+        .arg(file)
+        .arg("-D")
+        .arg(headers)
+        .spawn()?;
+    loop {
+        if let Some(status) = curl.try_wait()? {
+            progress(1.0);
+            return Ok(status.success());
+        }
+        let size = fs::read_to_string(headers).ok().and_then(|h| body_size(&h));
+        if let (Some(size), Ok(loaded)) = (size, fs::metadata(file)) {
+            progress((loaded.len() as f32 / size as f32).min(1.0));
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Redirects come first in the headers, the file itself is last.
+fn body_size(headers: &str) -> Option<u64> {
+    let (_, last) = headers.rsplit_once("HTTP/")?;
+    last.lines().find_map(|line| {
+        let (name, value) = line.split_once(':')?;
+        let size = value.trim().parse().ok().filter(|size| *size > 0);
+        size.filter(|_| name.eq_ignore_ascii_case("content-length"))
+    })
+}
+
 /// Replaces the installed program and returns what to start next.
 /// The core must not be running any more.
 #[cfg(unix)]
-pub fn install(release: &Release) -> Result<PathBuf, String> {
+pub fn install(release: &Release, progress: impl Fn(f32)) -> Result<PathBuf, String> {
     let dir = crate::data_dir().join("update");
-    let new = download(release, &dir)?;
+    let new = download(release, &dir, progress)?;
     let status = Command::new("pkexec")
         .arg("/bin/sh")
         .arg(new.join("install.sh"))
@@ -99,12 +127,12 @@ pub fn install(release: &Release) -> Result<PathBuf, String> {
 }
 
 #[cfg(windows)]
-pub fn install(release: &Release) -> Result<PathBuf, String> {
+pub fn install(release: &Release, progress: impl Fn(f32)) -> Result<PathBuf, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let home = exe.parent().ok_or("Не найдена папка программы")?;
     // Inside the program folder, so that files can be moved instead of copied.
     let work = home.join(WORK);
-    let new = download(release, &work)?;
+    let new = download(release, &work, progress)?;
     swap(&new, home, &work.join("old"))
         .map_err(|e| format!("Не удалось заменить файлы программы: {e}"))?;
     Ok(home.join("Connecticus.exe"))
@@ -207,6 +235,15 @@ mod tests {
     }
 
     #[test]
+    fn finds_the_size_after_redirects() {
+        let redirect = "HTTP/2 302\r\ncontent-length: 5\r\n\r\n";
+        let file = "HTTP/1.1 200 OK\r\nContent-Length: 1234\r\n";
+        assert_eq!(body_size(&format!("{redirect}{file}")), Some(1234));
+        assert_eq!(body_size(&format!("{redirect}HTTP/2 200\r\n")), None);
+        assert_eq!(body_size(""), None);
+    }
+
+    #[test]
     fn swap_replaces_files_and_keeps_others() {
         let home = folder("swap");
         let (new, old) = (home.join("work/new"), home.join("work/old"));
@@ -254,7 +291,7 @@ mod tests {
             .unwrap();
         let release = parse(&json.stdout).expect("latest.json");
         let home = folder("release");
-        let new = download(&release, &home.join("work")).unwrap();
+        let new = download(&release, &home.join("work"), |_| {}).unwrap();
         let core = home.join(platform::CORE);
         fs::copy(new.join(platform::CORE), &core).unwrap();
         // Keeps running like the program that updates itself.
@@ -276,7 +313,7 @@ mod tests {
             sha256: "0".into(),
             ..release
         };
-        assert!(download(&damaged, &home.join("bad")).is_err());
+        assert!(download(&damaged, &home.join("bad"), |_| {}).is_err());
         fs::remove_dir_all(home).unwrap();
     }
 }

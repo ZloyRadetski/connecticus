@@ -1,0 +1,226 @@
+import { IconBtn, Look, Toggle } from "widgets.slint";
+
+// The sea behind the octopus. Its lower edge is a wave in the color of the page.
+component Sea inherits Rectangle {
+    background: Look.sea;
+    clip: true;
+    Image {
+        width: 100%;
+        height: 100%;
+        source: @image-url("art/swell.svg");
+        image-fit: fill;
+    }
+    @children
+}
+
+component Shore inherits Image {
+    width: 100%;
+    height: 24px;
+    source: @image-url("art/shore.svg");
+    image-fit: fill;
+    colorize: Look.page;
+}
+
+// Every room has its own cable, and the cables run side by side left of the rooms.
+export global Lanes {
+    out property <int> count: 4;
+    public pure function x(room: int) -> float {
+        return 36.5 - min(room, self.count - 1) * 8;
+    }
+}
+
+export component HomeScene inherits Sea {
+    in property <bool> power;
+    in property <string> status;
+    in property <string> detail;
+    in property <int> rooms;
+    callback toggle();
+    callback settings();
+    height: 188px;
+
+    Shore { y: parent.height - self.height; }
+    for lane in max(1, min(root.rooms, Lanes.count)): Path {
+        property <float> from: 88 + lane * 7;
+        property <float> to: Lanes.x(lane);
+        x: 0px;
+        y: 0px;
+        width: 200px;
+        height: 188px;
+        viewbox-width: 200;
+        viewbox-height: 188;
+        fill: root.power ? Look.coral : Look.asleep;
+        commands: "M \{self.from - 8} 124 C \{self.from - 8} 164 \{self.to - 2.5} 140 \{self.to - 2.5} 188 L \{self.to + 2.5} 188 C \{self.to + 2.5} 156 \{self.from + 8} 172 \{self.from + 8} 124 Z";
+        animate fill { duration: 180ms; }
+    }
+    Image {
+        x: 0px;
+        y: 0px;
+        source: @image-url("art/octopus-asleep.svg");
+        visible: !root.power;
+    }
+    Image {
+        x: 0px;
+        y: 0px;
+        source: @image-url("art/octopus-awake.svg");
+        opacity: root.power ? 1 : 0;
+        animate opacity { duration: 180ms; }
+    }
+    VerticalLayout {
+        x: 216px;
+        y: 48px;
+        width: parent.width - 228px;
+        alignment: start;
+        Text {
+            text: root.status;
+            color: Look.foam;
+            // The longest word, "Выключено", fits the narrowest window too.
+            font-size: min(28px, (root.width - 228px) / 6);
+            font-weight: 500;
+            overflow: elide;
+        }
+        Text {
+            text: root.detail;
+            color: Look.foam-soft;
+            font-size: 14px;
+            overflow: elide;
+        }
+        Rectangle { height: 12px; }
+        HorizontalLayout {
+            alignment: start;
+            Toggle {
+                width: 64px;
+                height: 36px;
+                label: "Подключение";
+                track: #3f747a;
+                checked: root.power;
+                clicked => { root.toggle(); }
+            }
+        }
+    }
+    IconBtn {
+        x: parent.width - self.width - 12px;
+        y: 12px;
+        icon: @image-url("icons/settings.svg");
+        label: "Настройки";
+        tint: Look.foam;
+        glow: #fff3ea1f;
+        clicked => { root.settings(); }
+    }
+}
+
+// The first launch and the update: the octopus from the logo, as large as fits.
+export component LogoScene inherits Sea {
+    in property <bool> has-settings;
+    callback settings();
+    Shore { y: parent.height - self.height; }
+    Image {
+        y: 8px;
+        width: 100%;
+        height: parent.height - 36px;
+        source: @image-url("art/octopus-logo.svg");
+        image-fit: contain;
+    }
+    if root.has-settings: IconBtn {
+        x: parent.width - self.width - 12px;
+        y: 12px;
+        icon: @image-url("icons/settings.svg");
+        label: "Настройки";
+        tint: Look.foam;
+        glow: #fff3ea1f;
+        clicked => { root.settings(); }
+    }
+}
+
+export component PageHeader inherits Sea {
+    in property <string> title;
+    callback back();
+    height: 96px;
+    Image {
+        x: parent.width * 0.83 - self.width / 2;
+        y: 14px;
+        source: @image-url("art/octopus-peek.svg");
+    }
+    Shore { y: parent.height - self.height; }
+    IconBtn {
+        x: 12px;
+        y: 20px;
+        icon: @image-url("icons/back.svg");
+        label: "Назад";
+        tint: Look.foam;
+        glow: #fff3ea1f;
+        clicked => { root.back(); }
+    }
+    Text {
+        x: 56px;
+        y: 20px;
+        height: 36px;
+        text: root.title;
+        color: Look.foam;
+        font-size: 22px;
+        font-weight: 500;
+        vertical-alignment: center;
+    }
+}
+
+// Without rooms the cable of the octopus has nowhere to go.
+export component LooseCable inherits Rectangle {
+    in property <bool> power;
+    height: 0px;
+    Rectangle {
+        x: (Lanes.x(0) - 52 - 2.5) * 1px;
+        y: -32px;
+        width: 5px;
+        height: 60px;
+        background: root.power ? Look.coral : Look.asleep;
+    }
+    Image {
+        x: (Lanes.x(0) - 52) * 1px - self.width / 2;
+        y: 24px;
+        source: @image-url("art/plug-loose.svg");
+    }
+}
+
+// The plug travels to its socket while an update is loading.
+export component PlugProgress inherits Rectangle {
+    in property <float> progress;
+    property <length> way: root.width - 34px - 32px;
+    property <length> done: root.way * root.progress;
+    height: 32px;
+    animate done { duration: 200ms; easing: ease-out; }
+    accessible-role: progress-indicator;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 100;
+    accessible-value: floor(root.progress * 100);
+    for dot in floor((root.width - 40px) / 12px): Rectangle {
+        x: dot * 12px;
+        width: 5px;
+        height: 5px;
+        border-radius: 2.5px;
+        background: Look.track;
+    }
+    Rectangle {
+        x: 0px;
+        width: root.done + 8px;
+        height: 7px;
+        border-radius: 3.5px;
+        background: Look.coral;
+    }
+    Rectangle {
+        x: root.width - self.width;
+        width: 34px;
+        height: 32px;
+        border-radius: 7px;
+        background: Look.port;
+        Image {
+            width: 14px;
+            height: 21px;
+            source: @image-url("art/port-pins.svg");
+        }
+    }
+    Image {
+        x: root.done;
+        width: 34px;
+        height: 26px;
+        source: @image-url("art/plug.svg");
+    }
+}

@@ -15,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
     rc::Rc,
+    sync::atomic::Ordering,
     thread,
     time::Duration,
 };
@@ -77,6 +78,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             let ui = weak.unwrap();
+            ui.set_update_progress(-1.0);
             ui.set_updating(true);
             install_update(&ui, release, rooms.borrow_mut().take_sessions());
         }
@@ -102,6 +104,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let (weak, rooms) = (ui.as_weak(), rooms.clone());
         move || {
             let ui = weak.unwrap();
+            session::MINIMIZED.store(ui.window().is_minimized(), Ordering::Relaxed);
             if ui.get_updating() {
                 return;
             }
@@ -393,7 +396,10 @@ fn install_update(ui: &App, release: update::Release, sessions: Vec<Session>) {
     thread::spawn(move || {
         // Their core files are about to be replaced.
         rooms::wait(sessions);
-        let result = update::install(&release);
+        let progress = |share| {
+            let _ = weak.upgrade_in_event_loop(move |ui| ui.set_update_progress(share));
+        };
+        let result = update::install(&release, progress);
         let _ = weak.upgrade_in_event_loop(move |ui| match result {
             Ok(program) => ui.invoke_restart(program.to_string_lossy().as_ref().into()),
             Err(message) => ui.invoke_update_failed(message.into()),

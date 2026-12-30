@@ -18,8 +18,13 @@ use serde_json::Value;
 
 use crate::{invite::Invite, platform, room};
 
-const POLL: Duration = Duration::from_millis(1500);
+const TICK: Duration = Duration::from_millis(50);
+/// Friends usually appear within this time after the start.
+const SETTLING: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Nobody looks at a minimized window, so the rooms are asked less often.
+pub static MINIMIZED: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, PartialEq)]
 pub struct Peer {
@@ -161,12 +166,23 @@ fn watch(
 ) -> Result<(), String> {
     let started = Instant::now();
     let mut answered = false;
+    let mut connected = false;
+    let mut asked: Option<Instant> = None;
     while !stop.load(Ordering::Relaxed) {
         if child.try_wait().is_ok_and(|status| status.is_some()) {
             return Err(format!("Сеть остановилась. Подробности: {}", log.display()));
         }
+        let pause = pause(
+            connected && started.elapsed() > SETTLING,
+            MINIMIZED.load(Ordering::Relaxed),
+        );
+        if asked.is_some_and(|asked| asked.elapsed() < pause) {
+            thread::sleep(TICK);
+            continue;
+        }
         if let Some(snapshot) = query(bin, rpc) {
             answered = true;
+            connected = !snapshot.my_ip.is_empty();
             on_event(Event::Update(snapshot));
         } else if !answered && started.elapsed() > START_TIMEOUT {
             return Err(format!(
@@ -174,12 +190,18 @@ fn watch(
                 log.display()
             ));
         }
-        let next = Instant::now() + POLL;
-        while Instant::now() < next && !stop.load(Ordering::Relaxed) {
-            thread::sleep(Duration::from_millis(50));
-        }
+        asked = Some(Instant::now());
     }
     Ok(())
+}
+
+/// Time between two questions to the core.
+fn pause(settled: bool, minimized: bool) -> Duration {
+    Duration::from_millis(match (settled, minimized) {
+        (false, _) => 1500,
+        (true, false) => 5000,
+        (true, true) => 15000,
+    })
 }
 
 fn query(bin: &Path, rpc: &str) -> Option<Snapshot> {

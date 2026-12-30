@@ -112,9 +112,17 @@ impl Rooms {
         }
     }
 
+    /// While the power is off every room looks off, so turning one on means exactly that one.
     pub fn toggle(&mut self, index: usize) {
-        let on = !self.rooms[index].on;
-        self.switch(index, on);
+        if self.power {
+            let on = !self.rooms[index].on;
+            self.switch(index, on);
+        } else {
+            for room in 0..self.rooms.len() {
+                self.switch(room, room == index);
+            }
+            self.set_power(true);
+        }
         self.save();
     }
 
@@ -275,11 +283,18 @@ impl Rooms {
     }
 }
 
+/// The letter in the circle beside a name.
+fn initial(name: &str) -> String {
+    let letter = name.chars().find(|c| c.is_alphanumeric());
+    letter.map_or("?".into(), |c| c.to_uppercase().collect())
+}
+
 /// Changes only the lines that differ, so the one under the mouse is not rebuilt.
 fn sync(rows: &VecModel<PeerRow>, peers: Vec<Peer>) {
     let count = peers.len();
     for (index, peer) in peers.into_iter().enumerate() {
         let row = PeerRow {
+            initial: initial(&peer.name).into(),
             name: peer.name.into(),
             ip: peer.ip.into(),
             ping: peer
@@ -333,5 +348,12 @@ mod tests {
         assert_eq!(shown(&rows), ["а 1 мс", "б 2 мс", "в 3 мс"]);
         sync(&rows, vec![peer("б", 5)]);
         assert_eq!(shown(&rows), ["б 5 мс"]);
+    }
+
+    #[test]
+    fn circles_show_the_first_letter() {
+        for (name, letter) in [("лёха", "Л"), ("_max", "M"), ("7up", "7"), ("", "?")] {
+            assert_eq!(initial(name), letter);
+        }
     }
 }

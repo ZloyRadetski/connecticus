@@ -5,6 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 ET=2.7.2
+UPX=4.2.4
 TOOLS=${CONNECTICUS_TOOLCHAIN:-$HOME/.local/share/connecticus-toolchain}
 mkdir -p "$TOOLS"
 # A private toolchain if there is one; otherwise, as on GitHub, the tools from PATH.
@@ -25,6 +26,9 @@ zip=$TOOLS/$name-v$ET.zip
 echo "$sum  $zip" | sha256sum -c --quiet
 
 if [ "$1" = linux ]; then
+    upx=$TOOLS/upx-$UPX.tar.xz
+    [ -f "$upx" ] || curl -fL -o "$upx" "https://github.com/upx/upx/releases/download/v$UPX/upx-$UPX-amd64_linux.tar.xz"
+    echo "75cab4e57ab72fb4585ee45ff36388d280c7afd72aa03e8d4b9c3cbddb474193  $upx" | sha256sum -c --quiet
     # zig links against an old glibc, so the binary also runs on older distributions.
     cargo zigbuild --release --locked --target x86_64-unknown-linux-gnu.2.31
 else
@@ -38,6 +42,10 @@ mkdir -p "$out" dist
 cp -r packaging/licenses "$out/"
 if [ "$1" = linux ]; then
     unzip -qj "$zip" "$name/easytier-core" "$name/easytier-cli" -d "$out"
+    # EasyTier packs its Linux files. Unpacking them on every start costs more than all the
+    # work easytier-cli does, and the app starts it every few seconds.
+    tar -C "$stage" -xf "$upx"
+    "$stage/upx-$UPX-amd64_linux/upx" -qq -d "$out/easytier-core" "$out/easytier-cli"
     cp "$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/connecticus" packaging/connecticus.desktop packaging/connecticus-mime.xml "$out/"
     cp assets/logo.svg "$out/connecticus.svg"
     cp assets/logo-256.png "$out/connecticus.png"
