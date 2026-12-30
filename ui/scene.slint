@@ -102,45 +102,76 @@ export global Lanes {
     }
 }
 
+// The way between the home page and the others: the shore rises or falls, and in the middle,
+// while nothing but the water is seen, one page takes the place of the other.
+export global Tide {
+    // From 0, home, to 1, another page. The window moves it.
+    in property <float> way;
+    out property <bool> turned: self.way >= 0.5;
+    // How well the page is seen, 0 in the middle of the way.
+    out property <float> clear: abs(2 * self.way - 1);
+
+    // Whole pixels, or gaps would flicker in the cables under the shore.
+    public pure function shore(home: length) -> length {
+        return round((home + (96px - home) * self.way) / 1px) * 1px;
+    }
+}
+
 export component HomeScene inherits Sea {
     in property <bool> power;
+    // From 0, asleep, to 1, awake.
+    in property <float> glow;
     in property <string> status;
     in property <string> detail;
     in property <int> rooms;
     callback toggle();
     callback settings();
-    height: 188px;
+    // The octopus leaves together with the shore, and its cables stay joined.
+    property <length> lift: self.height - 188px;
+    height: Tide.shore(188px);
 
     Shore { y: parent.height - self.height; }
-    for lane in max(1, min(root.rooms, Lanes.count)): Path {
-        property <float> from: 88 + lane * 7;
-        property <float> to: Lanes.x(lane);
+    // One shape for all, and none of it under the body while the page fades: the places where
+    // they overlap would fade later than the rest. The body ends at 135.
+    Rectangle {
         x: 0px;
-        y: 0px;
+        y: Tide.clear < 1 ? 135px + root.lift : 0px;
         width: 200px;
-        height: 188px;
-        viewbox-width: 200;
-        viewbox-height: 188;
-        fill: root.power ? Look.coral : Look.asleep;
-        commands: "M \{self.from - 8} 124 C \{self.from - 8} 164 \{self.to - 2.5} 140 \{self.to - 2.5} 188 L \{self.to + 2.5} 188 C \{self.to + 2.5} 156 \{self.from + 8} 172 \{self.from + 8} 124 Z";
-        animate fill { duration: 180ms; }
+        height: root.height - self.y;
+        clip: true;
+        Path {
+            pure function tentacle(lane: int, from: float, to: float) -> string {
+                return lane > 0 && lane >= root.rooms ? "" : "M \{from - 8} 124 C \{from - 8} 164 \{to - 2.5} 140 \{to - 2.5} 188 L \{to + 2.5} 188 C \{to + 2.5} 156 \{from + 8} 172 \{from + 8} 124 Z ";
+            }
+            x: 0px;
+            y: -parent.y + root.lift;
+            opacity: Tide.clear;
+            width: 200px;
+            height: 188px;
+            viewbox-width: 200;
+            viewbox-height: 188;
+            fill: Look.skin(root.glow);
+            // As many as Lanes.count.
+            commands: self.tentacle(0, 88, Lanes.x(0)) + self.tentacle(1, 95, Lanes.x(1)) + self.tentacle(2, 102, Lanes.x(2)) + self.tentacle(3, 109, Lanes.x(3));
+        }
     }
     Image {
         x: 0px;
-        y: 0px;
+        y: root.lift;
         source: @image-url("art/octopus-asleep.svg");
-        visible: !root.power;
+        opacity: Tide.clear;
+        visible: root.glow < 1;
     }
     Image {
         x: 0px;
-        y: 0px;
+        y: root.lift;
         source: @image-url("art/octopus-awake.svg");
-        opacity: root.power ? 1 : 0;
-        animate opacity { duration: 180ms; }
+        opacity: root.glow * Tide.clear;
     }
     VerticalLayout {
         x: 216px;
         y: 48px;
+        opacity: Tide.clear;
         width: parent.width - 228px;
         alignment: start;
         Text {
@@ -175,6 +206,7 @@ export component HomeScene inherits Sea {
         y: 12px;
         icon: @image-url("icons/settings.svg");
         label: "Настройки";
+        opacity: Tide.clear;
         tint: Look.foam;
         glow: #fff3ea1f;
         clicked => { root.settings(); }
@@ -191,6 +223,7 @@ export component LogoScene inherits Sea {
         width: 100%;
         height: parent.height - 36px;
         source: @image-url("art/octopus-logo.svg");
+        opacity: Tide.clear;
         image-fit: contain;
     }
     if root.has-settings: IconBtn {
@@ -198,6 +231,7 @@ export component LogoScene inherits Sea {
         y: 12px;
         icon: @image-url("icons/settings.svg");
         label: "Настройки";
+        opacity: Tide.clear;
         tint: Look.foam;
         glow: #fff3ea1f;
         clicked => { root.settings(); }
@@ -206,11 +240,14 @@ export component LogoScene inherits Sea {
 
 export component PageHeader inherits Sea {
     in property <string> title;
+    // The height of the sea on the home page.
+    in property <length> home;
     callback back();
-    height: 96px;
+    height: Tide.shore(root.home);
     Image {
         x: parent.width * 0.83 - self.width / 2;
-        y: 14px;
+        // Comes up from behind the shore.
+        y: 14px + (root.height - 96px) * 2.2;
         source: @image-url("art/octopus-peek.svg");
     }
     Shore { y: parent.height - self.height; }
@@ -219,6 +256,7 @@ export component PageHeader inherits Sea {
         y: 20px;
         icon: @image-url("icons/back.svg");
         label: "Назад";
+        opacity: Tide.clear;
         tint: Look.foam;
         glow: #fff3ea1f;
         clicked => { root.back(); }
@@ -228,6 +266,7 @@ export component PageHeader inherits Sea {
         y: 20px;
         height: 36px;
         text: root.title;
+        opacity: Tide.clear;
         color: Look.foam;
         font-size: 22px;
         font-weight: 500;
@@ -237,14 +276,14 @@ export component PageHeader inherits Sea {
 
 // Without rooms the cable of the octopus has nowhere to go.
 export component LooseCable inherits Rectangle {
-    in property <bool> power;
+    in property <float> glow;
     height: 0px;
     Rectangle {
         x: (Lanes.x(0) - 52 - 2.5) * 1px;
         y: -32px;
         width: 5px;
         height: 60px;
-        background: root.power ? Look.coral : Look.asleep;
+        background: Look.skin(root.glow);
     }
     Image {
         x: (Lanes.x(0) - 52) * 1px - self.width / 2;

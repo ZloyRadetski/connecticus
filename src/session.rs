@@ -16,7 +16,7 @@ use std::{
 
 use serde_json::Value;
 
-use crate::{invite::Invite, platform, room};
+use crate::{firewall, invite::Invite, platform, room};
 
 const TICK: Duration = Duration::from_millis(50);
 /// Friends usually appear within this time after the start.
@@ -35,6 +35,8 @@ pub struct Peer {
     pub name: String,
     pub ip: String,
     pub ping_ms: Option<u32>,
+    /// Percent of lost packets. Behind the relay only the way to the relay is known.
+    pub loss: u32,
     pub direct: bool,
 }
 
@@ -43,6 +45,10 @@ pub struct Snapshot {
     pub my_ip: String,
     pub relay_online: bool,
     pub peers: Vec<Peer>,
+    /// How the router of this computer treats connections, in the words of the core.
+    pub nat: String,
+    /// The firewall keeps friends out of the games here.
+    pub blocked: bool,
     /// Why there is no address yet, if the reason is known.
     pub problem: String,
 }
@@ -207,6 +213,7 @@ fn watch(
                             .into();
                 }
             }
+            snapshot.blocked = connected && firewall::blocks(&snapshot.my_ip);
             on_event(Event::Update(snapshot));
         } else if !answered && started.elapsed() > START_TIMEOUT {
             return Err(format!(
@@ -255,13 +262,24 @@ fn parse(json: &[u8], mine: &mut Vec<String>) -> Option<Snapshot> {
             mine.push(id.into());
         }
     }
+    let loss = |row: &Value| {
+        let text = row["loss_rate"].as_str().unwrap_or_default();
+        text.trim_end_matches('%').parse::<f64>().unwrap_or(0.0)
+    };
+    let is_relay = |row: &Value| {
+        let name = row["hostname"].as_str().unwrap_or_default();
+        name.starts_with("PublicServer_")
+    };
+    let relay_loss = rows.iter().filter(|row| is_relay(row)).map(loss);
+    let relay_loss = relay_loss.fold(0.0, f64::max);
     let mut snapshot = Snapshot::default();
     for row in &rows {
         let text = |key: &str| row[key].as_str().unwrap_or_default();
         let (ip, cost) = (text("ipv4"), text("cost"));
         if cost == "Local" {
             snapshot.my_ip = ip.into();
-        } else if text("hostname").starts_with("PublicServer_") {
+            snapshot.nat = text("nat_type").into();
+        } else if is_relay(row) {
             snapshot.relay_online = true;
         } else if !ip.is_empty() && !mine.iter().any(|id| id == text("id")) {
             snapshot.peers.push(Peer {
@@ -271,6 +289,7 @@ fn parse(json: &[u8], mine: &mut Vec<String>) -> Option<Snapshot> {
                     .parse::<f64>()
                     .ok()
                     .map(|ms| ms.round().max(1.0) as u32),
+                loss: if cost == "p2p" { loss(row) } else { relay_loss }.round() as u32,
                 direct: cost == "p2p",
             });
         }
@@ -305,15 +324,16 @@ mod tests {
     #[test]
     fn parses_easytier_peer_list() {
         let json = r#"[
-          {"ipv4":"10.126.126.1","hostname":"Я","cost":"Local","lat_ms":"-"},
-          {"ipv4":"","hostname":"PublicServer_relay","cost":"p2p","lat_ms":"8.47"},
-          {"ipv4":"10.126.126.3","hostname":"Петя","cost":"relay(2)","lat_ms":"16.00"},
-          {"ipv4":"10.126.126.2","hostname":"Вася","cost":"p2p","lat_ms":"0.07"}
+          {"ipv4":"10.126.126.1","hostname":"Я","cost":"Local","lat_ms":"-","loss_rate":"-","nat_type":"FullCone"},
+          {"ipv4":"","hostname":"PublicServer_relay","cost":"p2p","lat_ms":"8.47","loss_rate":"3.0%"},
+          {"ipv4":"10.126.126.3","hostname":"Петя","cost":"relay(2)","lat_ms":"16.00","loss_rate":"0.0%"},
+          {"ipv4":"10.126.126.2","hostname":"Вася","cost":"p2p","lat_ms":"0.07","loss_rate":"1.0%"}
         ]"#;
-        let peer = |name: &str, ip: &str, ping, direct| Peer {
+        let peer = |name: &str, ip: &str, ping, loss, direct| Peer {
             name: name.into(),
             ip: ip.into(),
             ping_ms: Some(ping),
+            loss,
             direct,
         };
         assert_eq!(
@@ -322,9 +342,11 @@ mod tests {
                 my_ip: "10.126.126.1".into(),
                 relay_online: true,
                 peers: vec![
-                    peer("Вася", "10.126.126.2", 1, true),
-                    peer("Петя", "10.126.126.3", 16, false),
+                    peer("Вася", "10.126.126.2", 1, 1, true),
+                    peer("Петя", "10.126.126.3", 16, 3, false),
                 ],
+                nat: "FullCone".into(),
+                blocked: false,
                 problem: String::new(),
             }
         );

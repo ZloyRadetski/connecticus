@@ -16,6 +16,10 @@ pub struct Settings {
     pub nick: String,
     pub theme: ThemeChoice,
     pub power: bool,
+    /// Tell when a friend comes online.
+    pub notifications: bool,
+    /// The person has read the advice about UPnP.
+    pub upnp_seen: bool,
     /// Where rooms can be created, the last used one first. Every room remembers its own server.
     pub servers: Vec<Server>,
     pub rooms: Vec<(Invite, bool)>,
@@ -64,6 +68,8 @@ fn parse(text: &str) -> Settings {
             .find(|(_, name)| json["theme"] == *name)
             .map_or(ThemeChoice::System, |(theme, _)| *theme),
         power: json["power"].as_bool().unwrap_or(true),
+        notifications: json["notifications"].as_bool().unwrap_or(true),
+        upnp_seen: json["upnp_seen"].as_bool().unwrap_or(false),
         servers,
         rooms: list(&json["rooms"])
             .iter()
@@ -106,6 +112,8 @@ fn to_text(settings: &Settings) -> String {
         "nick": settings.nick,
         "theme": theme,
         "power": settings.power,
+        "notifications": settings.notifications,
+        "upnp_seen": settings.upnp_seen,
         "servers": servers,
         "rooms": rooms,
     });
@@ -128,6 +136,8 @@ mod tests {
             nick: "Вася".into(),
             theme: ThemeChoice::Dark,
             power: false,
+            notifications: false,
+            upnp_seen: true,
             servers: vec![server, Server::new("play.example.org", "").unwrap()],
             rooms: vec![(room("Пятница"), true), (room("Суббота"), false)],
         };
@@ -151,6 +161,7 @@ mod tests {
         for text in ["", "{", "[]", r#"{"rooms":[{"server":"a b"}],"theme":7}"#] {
             let settings = parse(text);
             assert!(settings.power && settings.rooms.is_empty() && settings.servers.is_empty());
+            assert!(settings.notifications && !settings.upnp_seen);
             assert_eq!(settings.theme, ThemeChoice::System);
         }
     }

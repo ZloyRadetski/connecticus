@@ -5,6 +5,7 @@ pub use imp::*;
 #[cfg(unix)]
 mod imp {
     use std::{
+        collections::HashMap,
         ffi::CString,
         fs::{self, File, OpenOptions},
         io,
@@ -91,6 +92,50 @@ kill $guard"#;
             thread::sleep(Duration::from_millis(500));
         }
         false
+    }
+
+    pub fn notify(title: &str, text: &str) {
+        // Names come from other people, and the desktop may read the text as markup.
+        let text = text.replace('&', "&amp;").replace('<', "&lt;");
+        let actions: [&str; 0] = [];
+        let hints: HashMap<&str, zbus::zvariant::Value> = HashMap::new();
+        if let Ok(bus) = zbus::blocking::Connection::session() {
+            let _ = bus.call_method(
+                Some("org.freedesktop.Notifications"),
+                "/org/freedesktop/Notifications",
+                Some("org.freedesktop.Notifications"),
+                "Notify",
+                &(
+                    "Connecticus",
+                    0u32,
+                    "connecticus",
+                    title,
+                    text.as_str(),
+                    &actions[..],
+                    hints,
+                    -1i32,
+                ),
+            );
+        }
+    }
+
+    pub fn system_name() -> String {
+        let read = |path| fs::read_to_string(path).unwrap_or_default();
+        let release = read("/etc/os-release");
+        let name = release
+            .lines()
+            .find_map(|line| line.strip_prefix("PRETTY_NAME="));
+        format!(
+            "{}, ядро {}",
+            name.unwrap_or("Linux").trim_matches('"'),
+            read("/proc/sys/kernel/osrelease").trim()
+        )
+    }
+
+    pub fn adapters() -> String {
+        let out = Command::new("ip").args(["-br", "address"]).output();
+        out.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .unwrap_or_default()
     }
 
     pub fn autostart() -> bool {
@@ -197,6 +242,11 @@ mod imp {
         process::{Child, Command, Stdio},
         sync::OnceLock,
     };
+    use windows::{
+        Data::Xml::Dom::XmlDocument,
+        UI::Notifications::{ToastNotification, ToastNotificationManager},
+        core::HSTRING,
+    };
     use windows_sys::Win32::System::{
         JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -281,20 +331,71 @@ mod imp {
                 format!("\"{exe}\" \"%1\""),
             ),
         ] {
-            let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-            let (key, value) = (wide(&format!(r"Software\Classes\{key}")), wide(&value));
-            // SAFETY: both buffers are NUL-terminated and outlive the call; the size is in bytes.
-            unsafe {
-                RegSetKeyValueW(
-                    HKEY_CURRENT_USER,
-                    key.as_ptr(),
-                    std::ptr::null(),
-                    REG_SZ,
-                    value.as_ptr().cast(),
-                    size_of_val(&value[..]) as u32,
-                );
-            }
+            write_class(key, "", &value);
         }
+    }
+
+    /// Writes a text under `Software\Classes`. An empty name means the value of the key itself.
+    fn write_class(key: &str, name: &str, value: &str) {
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let key = wide(&format!(r"Software\Classes\{key}"));
+        let (name, value) = (wide(name), wide(value));
+        // SAFETY: the buffers are NUL-terminated and outlive the call; the size is in bytes.
+        unsafe {
+            RegSetKeyValueW(
+                HKEY_CURRENT_USER,
+                key.as_ptr(),
+                name.as_ptr(),
+                REG_SZ,
+                value.as_ptr().cast(),
+                size_of_val(&value[..]) as u32,
+            );
+        }
+    }
+
+    pub fn notify(title: &str, text: &str) {
+        let _ = show_toast(title, text);
+    }
+
+    fn show_toast(title: &str, text: &str) -> windows::core::Result<()> {
+        // Windows takes the name and the picture of the sender from the registry.
+        const SENDER: &str = "Connecticus";
+        let icon = crate::data_dir().join("icon.png");
+        if !icon.exists() {
+            let _ = fs::write(&icon, include_bytes!("../assets/logo-256.png"));
+        }
+        let key = format!(r"AppUserModelId\{SENDER}");
+        write_class(&key, "DisplayName", SENDER);
+        write_class(&key, "IconUri", &icon.to_string_lossy());
+
+        // Names come from other people.
+        let escape = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;");
+        let xml = XmlDocument::new()?;
+        xml.LoadXml(&HSTRING::from(format!(
+            "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text>\
+             <text>{}</text></binding></visual></toast>",
+            escape(title),
+            escape(text)
+        )))?;
+        let toast = ToastNotification::CreateToastNotification(&xml)?;
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(SENDER))?.Show(&toast)
+    }
+
+    pub fn system_name() -> String {
+        in_utf8("ver")
+    }
+
+    pub fn adapters() -> String {
+        in_utf8("ipconfig")
+    }
+
+    /// Console programs answer in the old encoding of the system language unless told otherwise.
+    fn in_utf8(program: &str) -> String {
+        let out = system_command("cmd")
+            .raw_arg(format!("/D /C chcp 65001 >nul & {program}"))
+            .output();
+        out.map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .unwrap_or_default()
     }
 
     /// Windows itself puts the icon back as soon as there is a taskbar.
@@ -394,6 +495,19 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn the_system_describes_itself() {
+            assert!(system_name().contains("Windows"), "{}", system_name());
+            assert!(adapters().contains("IP"), "{}", adapters());
+        }
+
+        #[test]
+        #[ignore = "shows a notification"]
+        fn toasts_are_accepted() {
+            fs::create_dir_all(crate::data_dir()).unwrap();
+            show_toast("Петя & <Вася> в сети", "Комната «Пятница»").unwrap();
+        }
 
         #[test]
         #[ignore = "changes the task scheduler"]

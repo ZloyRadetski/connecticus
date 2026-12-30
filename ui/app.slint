@@ -1,12 +1,12 @@
 import { AboutSlint, ScrollView } from "std-widgets.slint";
 import { Body, Btn, Card, Field, Icon, Look, NavRow, Press, Soft, SwitchRow, ThemeChoice, ThemePicker, Title } from "widgets.slint";
-import { HomeScene, LogoScene, LooseCable, PageHeader, PlugProgress, TitleBar } from "scene.slint";
+import { HomeScene, LogoScene, LooseCable, PageHeader, PlugProgress, Tide, TitleBar } from "scene.slint";
 import "fonts/Rubik-Regular.ttf";
 import "fonts/Rubik-Medium.ttf";
-import { PeerRow, RoomCard, RoomRow } from "room.slint";
+import { Hint, PeerRow, RoomCard, RoomRow } from "room.slint";
 import { ServerLine, ServerRow } from "server.slint";
 
-export { PeerRow, RoomRow, ServerRow, ThemeChoice }
+export { Hint, PeerRow, RoomRow, ServerRow, ThemeChoice }
 
 enum Page {
     home,
@@ -14,6 +14,7 @@ enum Page {
     settings,
     servers,
     server,
+    report,
     about,
 }
 
@@ -63,14 +64,19 @@ export component App inherits Window {
     property <bool> picking;
     // Whether the system starts the app at login.
     in property <bool> autostart;
+    in property <bool> notifications;
+    // The system is asking for the password.
+    in property <bool> opening-firewall;
     in property <string> version;
     in property <string> update-version;
     in-out property <bool> updating;
     // From 0 to 1, or below 0 while the size is unknown.
     in property <float> update-progress: -1;
+    // Stays the last one but home until the way home is over.
     property <Page> page;
     property <bool> first-launch: root.rooms.length == 0 && !root.has-server;
     property <length> scene-height: clamp(content.height - 336px, 140px, 240px);
+    property <length> home-sea: root.first-launch ? root.scene-height : 188px;
     property <string> notice;
     property <bool> notice-is-error;
 
@@ -83,6 +89,11 @@ export component App inherits Window {
     callback open-file();
     callback nick-edited();
     callback toggle-autostart();
+    callback toggle-notifications();
+    callback open-firewall();
+    callback hide-firewall-hint();
+    callback hide-upnp-hint();
+    callback save-report();
     callback choose-theme(theme: ThemeChoice);
     // Fills the fields of the edit page; -1 empties them.
     callback load-server(index: int);
@@ -105,10 +116,28 @@ export component App inherits Window {
     // Linux desktops draw the frame in their own style. The white one of Windows would not
     // match the sea, so there the app draws it.
     property <bool> own-frame: Platform.os == OperatingSystemType.windows;
+    property <float> glow: root.power ? 1 : 0;
+    animate glow { duration: 300ms; easing: ease-in-out; }
+    property <float> night: Look.dark ? 1 : 0;
+    // The theme of the system comes a moment after the start, and that is not a change to show.
+    property <bool> settled;
+    animate night { duration: root.settled ? 280ms : 0ms; easing: ease-in-out; }
+    changed night => { Look.night = root.night; }
+    property <bool> away;
+    property <float> way: root.away ? 1 : 0;
+    animate way { duration: 340ms; easing: ease-in-out; }
+    changed way => { Tide.way = root.way; }
+    init => {
+        Look.night = root.night;
+        Tide.way = root.way;
+    }
     property <length> frame-height: root.own-frame ? 32px : 0px;
     preferred-height: 600px + root.frame-height;
     min-width: 340px;
-    min-height: 536px + root.frame-height;
+    // On Wayland a hidden window is gone together with its smallest size, and Slint sets the
+    // size again only when it changes. So it changes a little on every return.
+    property <bool> returned;
+    min-height: 536px + root.frame-height + (root.returned ? 1px : 0px);
     no-frame: root.own-frame;
     resize-border-width: root.own-frame && !root.maximized ? 5px : 0px;
     background: Look.page;
@@ -116,8 +145,15 @@ export component App inherits Window {
     default-font-size: 14px;
 
     function go(page: Page) {
-        root.page = page;
+        root.away = page != Page.home;
+        if page != Page.home {
+            root.page = page;
+        }
         root.notice = "";
+    }
+
+    public function restore-min-size() {
+        root.returned = !root.returned;
     }
 
     public function go-home() {
@@ -174,6 +210,12 @@ export component App inherits Window {
         }
     }
 
+    Timer {
+        interval: 1s;
+        running: !root.settled;
+        triggered => { root.settled = true; }
+    }
+
     // TextInput is the only clipboard access Slint offers, so this one stays off-screen.
     clipboard := TextInput {
         x: -1000px;
@@ -216,9 +258,9 @@ export component App inherits Window {
                 }
             }
 
-            if !root.updating && root.page == Page.home && root.first-launch: VerticalLayout {
+            if !root.updating && !Tide.turned && root.first-launch: VerticalLayout {
                 LogoScene {
-                    height: root.scene-height;
+                    height: Tide.shore(root.scene-height);
                     has-settings: true;
                     settings => { root.go(Page.settings); }
                 }
@@ -249,9 +291,10 @@ export component App inherits Window {
                 }
             }
 
-            if !root.updating && root.page == Page.home && !root.first-launch: VerticalLayout {
+            if !root.updating && !Tide.turned && !root.first-launch: VerticalLayout {
                 HomeScene {
                     power: root.power;
+                    glow: root.glow;
                     rooms: root.rooms.length;
                     status: !root.power ? "Выключено" : root.connected ? "В сети" : "Включено";
                     detail: root.rooms.length == 0 ? "Комнат пока нет" : root.power ? "как " + root.nick : "Комнаты спят";
@@ -271,7 +314,7 @@ export component App inherits Window {
                             padding-top: 20px;
                             padding-bottom: 12px;
                             spacing: 4px;
-                            LooseCable { power: root.power; }
+                            LooseCable { glow: root.glow; }
                             Title { text: "Подключать пока нечего"; }
                             Body {
                                 text: "Откройте файл от друга или создайте свою комнату.";
@@ -283,12 +326,18 @@ export component App inherits Window {
                             room: room;
                             nick: root.nick;
                             power: root.power;
+                            glow: root.glow;
                             index: index;
                             total: root.rooms.length;
                             narrow: root.width < 380px;
                             toggle => { root.toggle-room(index); }
                             save-file => { root.save-file(index); }
                             remove => { root.remove-room(index); }
+                            opening-firewall: root.opening-firewall;
+                            open-firewall => { root.open-firewall(); }
+                            hide-firewall-hint => { root.hide-firewall-hint(); }
+                            hide-upnp-hint => { root.hide-upnp-hint(); }
+                            save-report => { root.save-report(); }
                             copy(ip) => { root.copy(ip); }
                             copy-invite => {
                                 root.copy(root.invite-text(index));
@@ -329,8 +378,9 @@ export component App inherits Window {
                 }
             }
 
-            if !root.updating && root.page == Page.add: VerticalLayout {
+            if !root.updating && Tide.turned && root.page == Page.add: VerticalLayout {
                 PageHeader {
+                    home: root.home-sea;
                     title: "Новая комната";
                     back => { root.go-home(); }
                 }
@@ -431,8 +481,9 @@ export component App inherits Window {
                 }
             }
 
-            if !root.updating && root.page == Page.settings: VerticalLayout {
+            if !root.updating && Tide.turned && root.page == Page.settings: VerticalLayout {
                 PageHeader {
+                    home: root.home-sea;
                     title: "Настройки";
                     back => {
                         root.nick-edited();
@@ -468,6 +519,12 @@ export component App inherits Window {
                                     checked: root.autostart;
                                     toggled => { root.toggle-autostart(); }
                                 }
+                                SwitchRow {
+                                    title: "Уведомления";
+                                    note: "Когда друг появляется в сети";
+                                    checked: root.notifications;
+                                    toggled => { root.toggle-notifications(); }
+                                }
                                 NavRow {
                                     title: "Серверы";
                                     value: root.servers.length > 1 ? root.servers.length : root.has-server ? root.servers[0].address : "Не указаны";
@@ -475,6 +532,13 @@ export component App inherits Window {
                                         root.nick-edited();
                                         root.picking = false;
                                         root.go(Page.servers);
+                                    }
+                                }
+                                NavRow {
+                                    title: "Отчёт о проблеме";
+                                    clicked => {
+                                        root.nick-edited();
+                                        root.go(Page.report);
                                     }
                                 }
                                 NavRow {
@@ -491,8 +555,9 @@ export component App inherits Window {
                 }
             }
 
-            if !root.updating && root.page == Page.servers: VerticalLayout {
+            if !root.updating && Tide.turned && root.page == Page.servers: VerticalLayout {
                 PageHeader {
+                    home: root.home-sea;
                     title: root.picking ? "Выбор сервера" : "Серверы";
                     back => { root.go(root.picking ? Page.add : Page.settings); }
                 }
@@ -536,8 +601,9 @@ export component App inherits Window {
                 }
             }
 
-            if !root.updating && root.page == Page.server: VerticalLayout {
+            if !root.updating && Tide.turned && root.page == Page.server: VerticalLayout {
                 PageHeader {
+                    home: root.home-sea;
                     title: root.edited < 0 ? "Новый сервер" : "Сервер";
                     back => { root.go(root.picking && !root.has-server ? Page.add : Page.servers); }
                 }
@@ -582,8 +648,69 @@ export component App inherits Window {
                 }
             }
 
-            if !root.updating && root.page == Page.about: VerticalLayout {
+            if !root.updating && Tide.turned && root.page == Page.report: VerticalLayout {
                 PageHeader {
+                    home: root.home-sea;
+                    title: "Отчёт о проблеме";
+                    back => { root.go(Page.settings); }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 24px;
+                        padding-top: 12px;
+                        spacing: 16px;
+                        Body {
+                            text: "Если что-то не работает, сохраните отчёт и отправьте тому, кто помогает разобраться.";
+                            color: Look.soft;
+                            wrap: word-wrap;
+                        }
+                        Card {
+                            VerticalLayout {
+                                padding: 16px;
+                                padding-bottom: 8px;
+                                spacing: 4px;
+                                Title {
+                                    text: "Что будет в файле";
+                                    font-size: 14px;
+                                }
+                                for line in ["Журналы комнат", "Версия программы и системы", "Сетевые адаптеры и файрвол", "Пинг, потери и тип соединения"]: HorizontalLayout {
+                                    height: 36px;
+                                    spacing: 10px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Icon { source: @image-url("icons/check.svg"); }
+                                    }
+                                    Body {
+                                        text: line;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+                        Body {
+                            text: "Паролей и ключей в отчёте нет. Имена и IP-адреса участников в нём есть, поэтому не выкладывайте его в открытый доступ.";
+                            color: Look.soft;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    padding: 24px;
+                    padding-top: 8px;
+                    Btn {
+                        text: "Сохранить отчёт";
+                        primary: true;
+                        clicked => { root.save-report(); }
+                    }
+                }
+            }
+
+            if !root.updating && Tide.turned && root.page == Page.about: VerticalLayout {
+                PageHeader {
+                    home: root.home-sea;
                     title: "О программе";
                     back => { root.go(Page.settings); }
                 }
@@ -632,6 +759,14 @@ export component App inherits Window {
                         }
                     }
                 }
+            }
+
+            // Hides the page below the shore while another one takes its place.
+            if !root.updating && Tide.clear < 1: Rectangle {
+                y: Tide.shore(root.home-sea);
+                height: parent.height - self.y;
+                background: Look.page;
+                opacity: 1 - Tide.clear;
             }
 
             // Sits above the bottom button of every page.

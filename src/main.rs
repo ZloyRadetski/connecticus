@@ -1,7 +1,11 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod firewall;
+mod friends;
 mod invite;
 mod platform;
+mod quality;
+mod report;
 mod room;
 mod rooms;
 mod session;
@@ -63,9 +67,11 @@ fn main() -> Result<(), slint::PlatformError> {
     }
     ui.set_nick((&settings.nick).into());
     ui.set_theme(settings.theme);
+    ui.set_notifications(settings.notifications);
     ui.invoke_apply_theme(settings.theme);
     let rooms: Shared = Rc::new(RefCell::new(Rooms::new(&ui, settings)));
     wire_rooms(&ui, &rooms);
+    wire_hints(&ui, &rooms);
     wire_settings(&ui, &rooms);
     rooms.borrow_mut().resume();
 
@@ -118,8 +124,7 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             if let Ok(text) = fs::read_to_string(inbox_file()) {
                 let _ = fs::remove_file(inbox_file());
-                ui.window().set_minimized(false);
-                let _ = ui.show();
+                show_window(&ui);
                 if text != SHOW_WINDOW {
                     open(&ui, &rooms, &text);
                 }
@@ -137,9 +142,7 @@ fn main() -> Result<(), slint::PlatformError> {
         tray.set_power(ui.get_power());
         let weak = ui.as_weak();
         tray.on_open(move || {
-            let window = weak.unwrap();
-            window.window().set_minimized(false);
-            let _ = window.show();
+            show_window(&weak.unwrap());
         });
         let weak = ui.as_weak();
         tray.on_toggle(move || {
@@ -170,6 +173,15 @@ fn main() -> Result<(), slint::PlatformError> {
     let sessions = rooms.borrow_mut().take_sessions();
     rooms::wait(sessions);
     result
+}
+
+/// Brings the window back from the tray or the taskbar.
+fn show_window(ui: &App) {
+    if !ui.window().is_visible() {
+        ui.invoke_restore_min_size();
+    }
+    ui.window().set_minimized(false);
+    let _ = ui.show();
 }
 
 fn wire_rooms(ui: &App, rooms: &Shared) {
@@ -232,7 +244,53 @@ fn wire_rooms(ui: &App, rooms: &Shared) {
     });
 }
 
+fn wire_hints(ui: &App, rooms: &Shared) {
+    ui.on_open_firewall({
+        let weak = ui.as_weak();
+        move || {
+            let weak = weak.clone();
+            weak.unwrap().set_opening_firewall(true);
+            // The system asks for a password meanwhile.
+            thread::spawn(move || {
+                let result = firewall::open();
+                let _ = weak.upgrade_in_event_loop(move |ui| {
+                    ui.set_opening_firewall(false);
+                    match result {
+                        Ok(true) => {
+                            ui.invoke_hide_firewall_hint();
+                            ui.invoke_say("Доступ открыт. Друзья могут зайти в вашу игру.".into());
+                        }
+                        Ok(false) => {}
+                        Err(message) => ui.invoke_fail(message.into()),
+                    }
+                });
+            });
+        }
+    });
+    ui.on_hide_firewall_hint({
+        let rooms = rooms.clone();
+        move || rooms.borrow_mut().hide_firewall_hint()
+    });
+    ui.on_hide_upnp_hint({
+        let rooms = rooms.clone();
+        move || rooms.borrow_mut().hide_upnp_hint()
+    });
+    ui.on_save_report({
+        let (weak, rooms) = (ui.as_weak(), rooms.clone());
+        move || save_report(weak.unwrap(), rooms.clone())
+    });
+}
+
 fn wire_settings(ui: &App, rooms: &Shared) {
+    ui.on_toggle_notifications({
+        let (weak, rooms) = (ui.as_weak(), rooms.clone());
+        move || {
+            let mut rooms = rooms.borrow_mut();
+            rooms.notifications = !rooms.notifications;
+            weak.unwrap().set_notifications(rooms.notifications);
+            rooms.save();
+        }
+    });
     ui.on_nick_edited({
         let (weak, rooms) = (ui.as_weak(), rooms.clone());
         move || rooms.borrow_mut().rename(nick(&weak.unwrap()))
@@ -382,6 +440,26 @@ fn save_file(ui: App, invite: Invite) {
                 Err(_) => ui.invoke_fail("Не удалось сохранить файл".into()),
             }
         }
+    });
+}
+
+fn save_report(ui: App, rooms: Shared) {
+    let _ = slint::spawn_local(async move {
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_parent(&ui.window().window_handle())
+            .add_filter("Текст", &["txt"])
+            .set_file_name("connecticus-report.txt");
+        let Some(file) = dialog.save_file().await else {
+            return;
+        };
+        let (facts, weak) = (rooms.borrow().describe(), ui.as_weak());
+        thread::spawn(move || {
+            let saved = fs::write(file.path(), report::text(facts));
+            let _ = weak.upgrade_in_event_loop(move |ui| match saved {
+                Ok(()) => ui.invoke_say("Отчёт сохранён. Отправьте его тому, кто помогает.".into()),
+                Err(_) => ui.invoke_fail("Не удалось сохранить отчёт".into()),
+            });
+        });
     });
 }
 

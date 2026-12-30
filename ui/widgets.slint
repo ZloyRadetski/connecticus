@@ -11,18 +11,22 @@ export global Look {
     property <color> native-text: Palette.foreground;
     // The palette follows the system or the choice in the settings, and white text means dark.
     out property <bool> dark: self.native-text.to-hsv().value > 0.5;
-    out property <color> page: self.dark ? #06191c : #e3efec;
-    out property <color> card: self.dark ? #0d2c31 : #ffffff;
-    out property <color> popup: self.dark ? #15393f : #ffffff;
-    out property <color> hover: self.dark ? #1a4248 : #edf4f2;
-    out property <color> quiet: self.dark ? #123a40 : #cde1dd;
-    out property <color> line: self.dark ? #f6f1ea14 : #08282d14;
-    out property <color> edge: self.dark ? #4f7277 : #8aa5a6;
-    out property <color> track: self.dark ? #4a696d : #8fa9aa;
-    out property <color> port: self.dark ? #020c0e : #08282d;
-    out property <color> text: self.dark ? #f6f1ea : #08282d;
-    out property <color> soft: self.dark ? #9fbbbc : #48656a;
-    out property <color> danger: self.dark ? #ff9f88 : #a8321a;
+    // From 0, light, to 1, dark. One value for all colors, so that they change together.
+    // The window moves it, because a global cannot have animations.
+    in property <float> night;
+    out property <color> page: self.tone(#e3efec, #06191c);
+    out property <color> card: self.tone(#ffffff, #0d2c31);
+    out property <color> popup: self.tone(#ffffff, #15393f);
+    out property <color> hover: self.tone(#edf4f2, #1a4248);
+    out property <color> tip: self.tone(#edf4f2, #071f23);
+    out property <color> quiet: self.tone(#cde1dd, #123a40);
+    out property <color> line: self.tone(#08282d14, #f6f1ea14);
+    out property <color> edge: self.tone(#8aa5a6, #4f7277);
+    out property <color> track: self.tone(#8fa9aa, #4a696d);
+    out property <color> port: self.tone(#08282d, #020c0e);
+    out property <color> text: self.tone(#08282d, #f6f1ea);
+    out property <color> soft: self.tone(#48656a, #9fbbbc);
+    out property <color> danger: self.tone(#a8321a, #ff9f88);
     // The same in both themes.
     out property <color> sea: #0a4a52;
     out property <color> foam: #fff3ea;
@@ -31,6 +35,15 @@ export global Look {
     out property <color> coral: #ff7557;
     // The octopus and its cables while everything is off.
     out property <color> asleep: #b37565;
+
+    pure function tone(light: color, dark: color) -> color {
+        return dark.mix(light, self.night);
+    }
+
+    // One value fades the octopus and all its cables, so that no part lags behind.
+    public pure function skin(glow: float) -> color {
+        return self.coral.mix(self.asleep, glow);
+    }
 
     public function choose(theme: ThemeChoice) {
         Palette.color-scheme = theme == ThemeChoice.dark ? ColorScheme.dark
@@ -126,7 +139,7 @@ export component Btn inherits Press {
     border-radius: 12px;
     min-width: caption.min-width + 32px;
     background: root.primary ? Look.coral : Look.quiet;
-    opacity: self.hovered ? 0.86 : 1;
+    opacity: !self.enabled ? 0.5 : self.hovered ? 0.86 : 1;
     animate opacity { duration: 150ms; }
     caption := HorizontalLayout {
         alignment: center;
@@ -178,8 +191,10 @@ export component Toggle inherits Press {
     accessible-role: switch;
     accessible-checkable: true;
     accessible-checked: root.checked;
-    background: root.checked ? Look.coral : root.track;
-    animate background { duration: 150ms; }
+    // Animating the color itself would make it lag behind a change of the theme.
+    property <float> lit: root.checked ? 1 : 0;
+    animate lit { duration: 150ms; }
+    background: Look.coral.mix(root.track, root.lit);
     Rectangle {
         x: root.checked ? root.width - self.width - root.gap : root.gap;
         width: root.knob;
@@ -282,7 +297,7 @@ export component Field inherits VerticalLayout {
 export component NavRow inherits Press {
     in property <string> title;
     in property <string> value;
-    label: root.title + ", " + root.value;
+    label: root.value == "" ? root.title : root.title + ", " + root.value;
     height: 48px;
     border-radius: 12px;
     background: self.hovered ? Look.hover : transparent;
@@ -362,8 +377,9 @@ export component ThemePicker inherits HorizontalLayout {
             width: min(parent.width, 117px);
             height: 84px;
             border-radius: 16px;
-            border-width: parent.current ? 2px : 0px;
-            border-color: Look.coral;
+            border-width: 2px;
+            border-color: parent.current ? Look.coral : Look.coral.transparentize(1);
+            animate border-color { duration: 280ms; easing: ease-in-out; }
             Image {
                 width: parent.width - 8px;
                 height: 76px;

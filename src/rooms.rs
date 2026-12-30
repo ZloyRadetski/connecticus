@@ -1,19 +1,29 @@
 //! The list of rooms: which ones are on, and what the window shows about each.
 
 use std::{
+    collections::HashMap,
     rc::Rc,
     sync::mpsc::{Receiver, Sender, channel},
     thread,
+    time::{Duration, Instant},
 };
 
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::{
-    App, PeerRow, RoomRow, ServerRow, ThemeChoice,
+    App, Hint, PeerRow, RoomRow, ServerRow, ThemeChoice,
+    friends::{self, Friends},
     invite::{Invite, Server},
-    session::{Event, Peer, Session},
+    platform,
+    quality::Quality,
+    session::{Event, Peer, Session, Snapshot},
     settings::{self, Settings},
 };
+
+/// The core needs this long to give up or succeed in reaching a friend directly.
+const REACHING: Duration = Duration::from_secs(60);
+/// Below this a direct connection would not feel any better.
+const SLOW_MS: u32 = 60;
 
 struct Room {
     invite: Invite,
@@ -24,12 +34,24 @@ struct Room {
     /// Kept after stopping: the next start or the exit waits for the core to finish.
     session: Option<Session>,
     peers: Rc<VecModel<PeerRow>>,
+    friends: Friends,
+    /// By address, because names may repeat.
+    qualities: HashMap<String, Quality>,
+    nat: String,
+    blocked: bool,
+    /// The address of the friend the advice about UPnP is for. It stays the same while the
+    /// quality jumps, or the card would jump as well.
+    slow: Option<String>,
 }
 
 pub struct Rooms {
     ui: slint::Weak<App>,
     pub nick: String,
     pub theme: ThemeChoice,
+    pub notifications: bool,
+    upnp_seen: bool,
+    /// Until the next launch.
+    firewall_seen: bool,
     /// Where rooms can be created, the last used one first.
     servers: Vec<Server>,
     power: bool,
@@ -49,6 +71,9 @@ impl Rooms {
             ui: ui.as_weak(),
             nick: settings.nick,
             theme: settings.theme,
+            notifications: settings.notifications,
+            upnp_seen: settings.upnp_seen,
+            firewall_seen: false,
             servers: settings.servers,
             power: settings.power,
             rooms: Vec::new(),
@@ -72,6 +97,8 @@ impl Rooms {
             nick: self.nick.clone(),
             theme: self.theme,
             power: self.power,
+            notifications: self.notifications,
+            upnp_seen: self.upnp_seen,
             servers: self.servers.clone(),
             rooms: self
                 .rooms
@@ -226,6 +253,11 @@ impl Rooms {
             run: 0,
             session,
             peers,
+            friends: Friends::default(),
+            qualities: HashMap::new(),
+            nat: String::new(),
+            blocked: false,
+            slow: None,
         });
     }
 
@@ -298,12 +330,20 @@ impl Rooms {
             };
             match event {
                 Event::Update(snapshot) => {
-                    sync(&self.rooms[index].peers, snapshot.peers);
+                    let news = self.rooms[index].learn(&snapshot);
+                    if self.notifications && !news.is_empty() {
+                        let room = format!("Комната «{}»", self.rooms[index].invite.room);
+                        // The system may answer slowly.
+                        thread::spawn(move || platform::notify(&friends::sentence(&news), &room));
+                    }
+                    let room = &self.rooms[index];
+                    sync(&room.peers, snapshot.peers, &room.qualities);
                     self.show(index, |row| {
                         row.my_ip = snapshot.my_ip.into();
                         row.relay_online = snapshot.relay_online;
                         row.error = snapshot.problem.into();
                     });
+                    self.show_hints();
                 }
                 Event::Failed(message) => {
                     let room = &mut self.rooms[index];
@@ -315,13 +355,84 @@ impl Rooms {
         }
     }
 
-    fn clear(&self, index: usize, error: String) {
-        self.rooms[index].peers.set_vec(Vec::new());
+    /// The firewall comes first: it breaks games, and a slow connection only spoils them.
+    fn show_hints(&self) {
+        // One rule opens all rooms, so one card is enough to ask.
+        let blocked = self.rooms.iter().position(|room| room.blocked);
+        let blocked = blocked.filter(|_| !self.firewall_seen);
+        for (index, room) in self.rooms.iter().enumerate() {
+            let slow = room.slow.as_ref().filter(|_| !self.upnp_seen);
+            let slow = slow.and_then(|ip| room.peers.iter().find(|peer| peer.ip == ip.as_str()));
+            let (hint, name) = match slow {
+                _ if blocked == Some(index) => (Hint::Firewall, Default::default()),
+                Some(peer) => (Hint::Upnp, peer.name),
+                None => (Hint::None, Default::default()),
+            };
+            self.show(index, |row| {
+                row.hint = hint;
+                row.slow_friend = name;
+            });
+        }
+    }
+
+    pub fn hide_firewall_hint(&mut self) {
+        self.firewall_seen = true;
+        self.show_hints();
+    }
+
+    pub fn hide_upnp_hint(&mut self) {
+        self.upnp_seen = true;
+        self.show_hints();
+        self.save();
+    }
+
+    /// What the report says about each room besides its log.
+    pub fn describe(&self) -> Vec<(Invite, Vec<String>)> {
+        let describe = |(room, row): (&Room, RoomRow)| {
+            let known = |text: &str| if text.is_empty() { "нет" } else { text }.to_owned();
+            let yes = |yes: bool| if yes { "да" } else { "нет" };
+            let mut lines = vec![
+                format!("Включена: {}", yes(self.power && room.on)),
+                format!("Адрес: {}", known(&row.my_ip)),
+                format!("Связь с сервером: {}", yes(row.relay_online)),
+                format!("NAT: {}", known(&room.nat)),
+                format!("Ошибка: {}", known(&row.error)),
+            ];
+            lines.extend(room.peers.iter().map(|peer| {
+                let quality = room.qualities.get(peer.ip.as_str());
+                let ping = quality.and_then(Quality::ping);
+                format!(
+                    "Друг: {}, {}, пинг {}, потери {}%, {}",
+                    peer.name,
+                    peer.ip,
+                    ping.map_or("неизвестен".into(), |ms| format!("{ms} мс")),
+                    quality.map_or(0, |quality| quality.loss),
+                    way(peer.direct),
+                )
+            }));
+            (room.invite.clone(), lines)
+        };
+        self.rooms
+            .iter()
+            .zip(self.rows.iter())
+            .map(describe)
+            .collect()
+    }
+
+    fn clear(&mut self, index: usize, error: String) {
+        let room = &mut self.rooms[index];
+        room.peers.set_vec(Vec::new());
+        room.friends = Friends::default();
+        room.qualities.clear();
+        room.nat.clear();
+        room.blocked = false;
+        room.slow = None;
         self.show(index, |row| {
             row.my_ip = Default::default();
             row.relay_online = false;
             row.error = error.into();
         });
+        self.show_hints();
     }
 
     fn show(&self, index: usize, change: impl FnOnce(&mut RoomRow)) {
@@ -339,6 +450,44 @@ impl Rooms {
     fn show_connected(&self) {
         let connected = self.rows.iter().any(|row| !row.my_ip.is_empty());
         self.ui.unwrap().set_connected(connected);
+    }
+}
+
+impl Room {
+    /// Remembers what the core says and gives back the friends who have just come.
+    fn learn(&mut self, snapshot: &Snapshot) -> Vec<String> {
+        self.nat.clone_from(&snapshot.nat);
+        self.blocked = snapshot.blocked;
+        let peers = &snapshot.peers;
+        self.qualities
+            .retain(|ip, _| peers.iter().any(|peer| peer.ip == *ip));
+        for peer in peers {
+            let quality = self.qualities.entry(peer.ip.clone());
+            let quality = quality.or_insert_with(Quality::new);
+            quality.add(peer.ping_ms, peer.loss);
+        }
+        let relayed = |ip: &str| peers.iter().any(|peer| !peer.direct && peer.ip == ip);
+        self.slow = self.slow.take().filter(|ip| relayed(ip)).or_else(|| {
+            let slow = peers.iter().find(|peer| {
+                let quality = &self.qualities[&peer.ip];
+                !peer.direct
+                    && quality.since.elapsed() > REACHING
+                    && (quality.problem().is_some() || quality.ping() >= Some(SLOW_MS))
+            });
+            slow.map(|peer| peer.ip.clone())
+        });
+        let names: Vec<&str> = peers.iter().map(|peer| peer.name.as_str()).collect();
+        // Without the relay and friends it is this computer that has lost the network.
+        let online = !snapshot.my_ip.is_empty() && (snapshot.relay_online || !peers.is_empty());
+        self.friends.news(online, &names, Instant::now())
+    }
+}
+
+fn way(direct: bool) -> &'static str {
+    if direct {
+        "напрямую"
+    } else {
+        "через сервер"
     }
 }
 
@@ -369,18 +518,18 @@ fn initial(name: &str) -> String {
 }
 
 /// Changes only the lines that differ, so the one under the mouse is not rebuilt.
-fn sync(rows: &VecModel<PeerRow>, peers: Vec<Peer>) {
+fn sync(rows: &VecModel<PeerRow>, peers: Vec<Peer>, qualities: &HashMap<String, Quality>) {
     let count = peers.len();
     for (index, peer) in peers.into_iter().enumerate() {
+        let problem = qualities.get(&peer.ip).and_then(Quality::problem);
+        let ping = peer.ping_ms.map(|ms| format!("{ms} мс, "));
+        let detail = ping.unwrap_or_default() + way(peer.direct);
         let row = PeerRow {
             initial: initial(&peer.name).into(),
             name: peer.name.into(),
             ip: peer.ip.into(),
-            ping: peer
-                .ping_ms
-                .map(|ms| format!("{ms} мс"))
-                .unwrap_or_default()
-                .into(),
+            shaky: problem.is_some(),
+            detail: problem.unwrap_or(detail).into(),
             direct: peer.direct,
         };
         match rows.row_data(index) {
@@ -415,18 +564,25 @@ mod tests {
             name: name.into(),
             ip: "10.64.0.1".into(),
             ping_ms: Some(ping),
+            loss: 0,
             direct: true,
         };
         let rows = VecModel::default();
         let shown = |rows: &VecModel<PeerRow>| -> Vec<String> {
             rows.iter()
-                .map(|row| format!("{} {}", row.name, row.ping))
+                .map(|row| format!("{} {}", row.name, row.detail))
                 .collect()
         };
-        sync(&rows, vec![peer("а", 1), peer("б", 2), peer("в", 3)]);
-        assert_eq!(shown(&rows), ["а 1 мс", "б 2 мс", "в 3 мс"]);
-        sync(&rows, vec![peer("б", 5)]);
-        assert_eq!(shown(&rows), ["б 5 мс"]);
+        let mut qualities = HashMap::new();
+        sync(&rows, vec![peer("а", 1), peer("б", 2)], &qualities);
+        assert_eq!(shown(&rows), ["а 1 мс, напрямую", "б 2 мс, напрямую"]);
+        sync(&rows, vec![peer("б", 5)], &qualities);
+        assert_eq!(shown(&rows), ["б 5 мс, напрямую"]);
+        let mut quality = Quality::new();
+        quality.add(Some(5), 4);
+        qualities.insert("10.64.0.1".into(), quality);
+        sync(&rows, vec![peer("б", 5)], &qualities);
+        assert_eq!(shown(&rows), ["б Нестабильно, потери 4%"]);
     }
 
     #[test]

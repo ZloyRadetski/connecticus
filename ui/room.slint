@@ -1,12 +1,20 @@
-import { Body, Btn, Card, Icon, IconBtn, Look, Press, Soft, Toggle } from "widgets.slint";
+import { Body, Btn, Card, Icon, IconBtn, Look, Press, Soft, Title, Toggle } from "widgets.slint";
 import { Lanes } from "scene.slint";
 
 export struct PeerRow {
     name: string,
     initial: string,
     ip: string,
-    ping: string,
+    detail: string,
     direct: bool,
+    // The detail tells what is wrong.
+    shaky: bool,
+}
+
+export enum Hint {
+    none,
+    firewall,
+    upnp,
 }
 
 export struct RoomRow {
@@ -16,6 +24,9 @@ export struct RoomRow {
     my-ip: string,
     relay-online: bool,
     error: string,
+    hint: Hint,
+    // Whom the hint about UPnP is about.
+    slow-friend: string,
     peers: [PeerRow],
 }
 
@@ -24,6 +35,7 @@ component Member inherits Press {
     in property <string> name;
     in property <string> initial;
     in property <string> detail;
+    in property <bool> shaky;
     in property <string> ip;
     in property <color> tint;
     callback copy(ip: string);
@@ -75,6 +87,7 @@ component Member inherits Press {
             }
             Soft {
                 text: root.detail;
+                color: root.shaky ? Look.danger : Look.soft;
                 font-size: 12px;
                 overflow: elide;
             }
@@ -88,6 +101,39 @@ component Member inherits Press {
             Icon {
                 source: root.copied ? @image-url("icons/check.svg") : @image-url("icons/copy.svg");
                 colorize: root.copied ? Look.text : Look.soft;
+            }
+        }
+    }
+}
+
+// Advice above the members, with its buttons below the text.
+component HintBox inherits VerticalLayout {
+    in property <string> title;
+    in property <string> text;
+    padding-left: 8px;
+    padding-right: 8px;
+    padding-bottom: 8px;
+    Rectangle {
+        background: Look.tip;
+        border-radius: 12px;
+        VerticalLayout {
+            padding: 12px;
+            spacing: 12px;
+            VerticalLayout {
+                spacing: 4px;
+                Title {
+                    text: root.title;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+                Soft {
+                    text: root.text;
+                    wrap: word-wrap;
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                @children
             }
         }
     }
@@ -108,20 +154,76 @@ component MenuRow inherits Press {
 }
 
 // The cable from the octopus. It is plugged in while the room is on.
+// Drawn and not a picture, because it turns on its way to the socket.
+component Plug inherits Rectangle {
+    // The middle of the end with the cable.
+    in property <float> tail-x;
+    in property <float> tail-y;
+    in property <angle> turn;
+
+    // `along` goes from the cable to the pins, `across` to the side.
+    pure function at(along: float, across: float) -> string {
+        return "\{root.tail-x + along * cos(root.turn) - across * sin(root.turn)} \{root.tail-y + along * sin(root.turn) + across * cos(root.turn)} ";
+    }
+
+    pure function box(from: float, to: float, top: float, bottom: float, r: float) -> string {
+        return "M " + root.at(from + r, top) + "L " + root.at(to - r, top) + "Q " + root.at(to, top) + root.at(to, top + r)
+            + "L " + root.at(to, bottom - r) + "Q " + root.at(to, bottom) + root.at(to - r, bottom)
+            + "L " + root.at(from + r, bottom) + "Q " + root.at(from, bottom) + root.at(from, bottom - r)
+            + "L " + root.at(from, top + r) + "Q " + root.at(from, top) + root.at(from + r, top) + "Z ";
+    }
+
+    for part in [
+        { tint: Look.sea, line: root.box(0.25, 25.75, -9.75, 9.75, 4.2) },
+        { tint: Look.foam, line: root.box(1.75, 24.25, -8.25, 8.25, 2.8) },
+        { tint: Look.sea, line: root.box(15, 21, -5.75, -4.25, 0) + root.box(15, 21, -2.45, -0.95, 0) + root.box(15, 21, 0.95, 2.45, 0) + root.box(15, 21, 4.25, 5.75, 0) },
+    ]: Path {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        viewbox-width: root.width / 1px;
+        viewbox-height: root.height / 1px;
+        fill: part.tint;
+        commands: part.line;
+    }
+}
+
 component Wiring inherits Rectangle {
     in property <int> index;
     in property <int> total;
-    in property <bool> power;
+    in property <float> glow;
     in property <bool> plugged;
+    // Friends can be reached.
+    in property <bool> online;
     property <float> lane: Lanes.x(root.index);
-    property <color> tint: root.power ? Look.coral : Look.asleep;
+    property <color> tint: Look.skin(root.glow);
+
+    // The way of the plug: it hangs at 0, has turned to the socket at 0.65 and sits in it at 1.
+    property <float> way: root.plugged ? 1 : 0;
+    animate way { duration: 420ms; easing: ease-in-out; }
+    property <float> turned: min(1, root.way / 0.65);
+    property <float> pushed: max(0, (root.way - 0.65) / 0.35);
+    property <angle> turn: 90deg * (1 - root.turned);
+    property <float> dx: cos(root.turn);
+    property <float> dy: sin(root.turn);
+    property <float> tail-x: root.lane + (36.5 - root.lane) * root.turned + 8.5 * root.pushed;
+    property <float> tail-y: 13 + 29 * root.turned;
+    // The cable goes down, bends, and runs straight into the plug.
+    property <float> end-x: root.tail-x + 3.5 * root.dx;
+    property <float> end-y: root.tail-y + 3.5 * root.dy;
+    property <float> rest: max(0, root.end-x - root.lane - 12) * root.turned;
+    property <float> elbow-x: root.end-x - root.rest * root.dx;
+    property <float> elbow-y: root.end-y - root.rest * root.dy;
+    property <float> bend: 4 + 24 * root.turned;
+    property <float> slack: 3 + 4.7 * root.pushed;
+
     // Cables of the rooms further down pass by.
     for next in max(0, min(root.total, Lanes.count) - root.index - 1): Rectangle {
         x: (Lanes.x(root.index + next + 1) - 2.5) * 1px;
         width: 5px;
         height: 100%;
         background: root.tint;
-        animate background { duration: 180ms; }
     }
     if root.index >= Lanes.count - 1 && root.index < root.total - 1: Rectangle {
         x: (root.lane - 2.5) * 1px;
@@ -140,40 +242,33 @@ component Wiring inherits Rectangle {
         Image {
             x: 10px;
             source: @image-url("art/port-pins.svg");
+            opacity: root.online ? 1 : 0.35;
+            animate opacity { duration: 250ms; }
         }
     }
     // Filled and not stroked: Slint shifts a stroke by its width, and the joint would show.
-    if root.plugged: Path {
+    Path {
         x: 0px;
         y: 0px;
-        width: 52px;
+        width: 100px;
         height: 72px;
-        viewbox-width: 52;
+        viewbox-width: 100;
         viewbox-height: 72;
         fill: root.tint;
-        commands: "M \{root.lane - 2.5} 28 Q \{root.lane - 2.5} 44.5 \{root.lane + 12} 44.5 L 48 44.5 L 48 39.5 L \{root.lane + 12} 39.5 Q \{root.lane + 2.5} 39.5 \{root.lane + 2.5} 28 Z";
-        animate fill { duration: 180ms; }
+        commands: "M \{root.lane - 2.5} 0 L \{root.lane - 2.5} \{root.bend}"
+            + " C \{root.lane - 2.5} \{root.bend + root.slack} \{root.elbow-x - root.slack * root.dx - 2.5 * root.dy} \{root.elbow-y - root.slack * root.dy + 2.5 * root.dx} \{root.elbow-x - 2.5 * root.dy} \{root.elbow-y + 2.5 * root.dx}"
+            + " L \{root.end-x - 2.5 * root.dy} \{root.end-y + 2.5 * root.dx} L \{root.end-x + 2.5 * root.dy} \{root.end-y - 2.5 * root.dx} L \{root.elbow-x + 2.5 * root.dy} \{root.elbow-y - 2.5 * root.dx}"
+            + " C \{root.elbow-x - root.slack * root.dx + 2.5 * root.dy} \{root.elbow-y - root.slack * root.dy - 2.5 * root.dx} \{root.lane + 2.5} \{root.bend + root.slack} \{root.lane + 2.5} \{root.bend}"
+            + " L \{root.lane + 2.5} 0 Z";
     }
-    Rectangle {
-        x: (root.lane - 2.5) * 1px;
+    Plug {
+        x: 0px;
         y: 0px;
-        width: 5px;
-        height: root.plugged ? 28px : 15px;
-        background: root.tint;
-    }
-    Image {
-        x: root.plugged ? 45px : 37px;
-        y: 32px;
-        source: @image-url("art/plug.svg");
-        visible: root.plugged;
-        animate x { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
-    }
-    Image {
-        x: root.lane * 1px - self.width / 2;
-        y: root.plugged ? 6px : 13px;
-        source: @image-url("art/plug-loose.svg");
-        visible: !root.plugged;
-        animate y { duration: 180ms; easing: cubic-bezier(0.22, 1, 0.36, 1); }
+        width: 100px;
+        height: 72px;
+        tail-x: root.tail-x;
+        tail-y: root.tail-y;
+        turn: root.turn;
     }
 }
 
@@ -181,6 +276,7 @@ export component RoomCard inherits Rectangle {
     in property <RoomRow> room;
     in property <string> nick;
     in property <bool> power;
+    in property <float> glow;
     in property <int> index;
     in property <int> total;
     in property <bool> narrow;
@@ -189,6 +285,11 @@ export component RoomCard inherits Rectangle {
     callback copy-invite();
     callback remove();
     callback copy(ip: string);
+    in property <bool> opening-firewall;
+    callback open-firewall();
+    callback hide-firewall-hint();
+    callback hide-upnp-hint();
+    callback save-report();
     property <bool> live: root.power && root.room.on;
     property <bool> online: root.live && root.room.my-ip != "";
     property <bool> removing;
@@ -237,59 +338,106 @@ export component RoomCard inherits Rectangle {
                     }
                 }
             }
-            if root.room.error != "": VerticalLayout {
-                padding-left: 48px;
-                padding-right: 16px;
-                padding-bottom: 16px;
-                Body {
-                    text: root.room.error;
-                    color: Look.danger;
-                    wrap: word-wrap;
-                }
-            }
-            if root.removing: VerticalLayout {
-                padding: 16px;
-                padding-top: 4px;
-                spacing: 12px;
-                Body {
-                    text: "Удалить комнату? Вернуться можно по файлу от друга или по названию и паролю.";
-                    wrap: word-wrap;
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Btn {
-                        height: 44px;
-                        text: "Удалить";
-                        primary: true;
-                        horizontal-stretch: 1;
-                        clicked => { root.remove(); }
+            // The card unfolds and folds together with the plug.
+            Rectangle {
+                property <length> unfolded: body.preferred-height;
+                animate unfolded { duration: 300ms; easing: ease-in-out; }
+                // Whole pixels, or gaps would flicker in the cables between the cards.
+                height: round(self.unfolded / 1px) * 1px;
+                clip: true;
+                body := VerticalLayout {
+                    y: 0px;
+                    height: self.preferred-height;
+                    if root.room.error != "": VerticalLayout {
+                        padding-left: 48px;
+                        padding-right: 16px;
+                        padding-bottom: 16px;
+                        spacing: 12px;
+                        Body {
+                            text: root.room.error;
+                            color: Look.danger;
+                            wrap: word-wrap;
+                        }
+                        Btn {
+                            height: 44px;
+                            text: "Сохранить отчёт";
+                            clicked => { root.save-report(); }
+                        }
                     }
-                    Btn {
-                        height: 44px;
-                        text: "Оставить";
-                        horizontal-stretch: 1;
-                        clicked => { root.removing = false; }
+                    if root.removing: VerticalLayout {
+                        padding: 16px;
+                        padding-top: 4px;
+                        spacing: 12px;
+                        Body {
+                            text: "Удалить комнату? Вернуться можно по файлу от друга или по названию и паролю.";
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Btn {
+                                height: 44px;
+                                text: "Удалить";
+                                primary: true;
+                                horizontal-stretch: 1;
+                                clicked => { root.remove(); }
+                            }
+                            Btn {
+                                height: 44px;
+                                text: "Оставить";
+                                horizontal-stretch: 1;
+                                clicked => { root.removing = false; }
+                            }
+                        }
                     }
-                }
-            }
-            if root.online && !root.removing: VerticalLayout {
-                padding: 4px;
-                padding-top: 0px;
-                Member {
-                    name: "Вы";
-                    initial: "В";
-                    detail: root.nick;
-                    ip: root.room.my-ip;
-                    tint: #ff9c84;
-                    copy(ip) => { root.copy(ip); }
-                }
-                for peer[index] in root.room.peers: Member {
-                    name: peer.name;
-                    initial: peer.initial;
-                    detail: (peer.ping == "" ? "" : peer.ping + ", ") + (peer.direct ? "напрямую" : "через сервер");
-                    ip: peer.ip;
-                    tint: root.tints[index.mod(root.tints.length)];
-                    copy(ip) => { root.copy(ip); }
+                    if root.online && !root.removing && root.room.hint == Hint.firewall: HintBox {
+                        title: "Файрвол не пускает друзей";
+                        text: "Они видят вас в сети, но не смогут зайти в вашу игру. Доступ откроется только для сети Connecticus.";
+                        Btn {
+                            height: 44px;
+                            text: "Открыть";
+                            primary: true;
+                            enabled: !root.opening-firewall;
+                            horizontal-stretch: 1;
+                            clicked => { root.open-firewall(); }
+                        }
+                        Btn {
+                            height: 44px;
+                            text: "Не сейчас";
+                            horizontal-stretch: 1;
+                            clicked => { root.hide-firewall-hint(); }
+                        }
+                    }
+                    if root.online && !root.removing && root.room.hint == Hint.upnp: HintBox {
+                        title: "Можно снизить пинг";
+                        text: root.room.slow-friend + ": связь через сервер. Включите UPnP на роутере у себя или у друга, и она может стать прямой.";
+                        Btn {
+                            height: 44px;
+                            text: "Понятно";
+                            horizontal-stretch: 1;
+                            clicked => { root.hide-upnp-hint(); }
+                        }
+                    }
+                    if root.online && !root.removing: VerticalLayout {
+                        padding: 4px;
+                        padding-top: 0px;
+                        Member {
+                            name: "Вы";
+                            initial: "В";
+                            detail: root.nick;
+                            ip: root.room.my-ip;
+                            tint: #ff9c84;
+                            copy(ip) => { root.copy(ip); }
+                        }
+                        for peer[index] in root.room.peers: Member {
+                            name: peer.name;
+                            initial: peer.initial;
+                            detail: peer.detail;
+                            shaky: peer.shaky;
+                            ip: peer.ip;
+                            tint: root.tints[index.mod(root.tints.length)];
+                            copy(ip) => { root.copy(ip); }
+                        }
+                    }
                 }
             }
         }
@@ -301,8 +449,9 @@ export component RoomCard inherits Rectangle {
         height: root.height + 12px;
         index: root.index;
         total: root.total;
-        power: root.power;
+        glow: root.glow;
         plugged: root.live;
+        online: root.online;
     }
 
     menu := PopupWindow {
