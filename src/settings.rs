@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 use crate::{
     ThemeChoice,
     invite::{Invite, Server},
+    passport::Passport,
+    people::{Met, People, Person},
     platform,
 };
 
@@ -22,7 +24,22 @@ pub struct Settings {
     pub upnp_seen: bool,
     /// Where rooms can be created, the last used one first. Every room remembers its own server.
     pub servers: Vec<Server>,
-    pub rooms: Vec<(Invite, bool)>,
+    pub rooms: Vec<SavedRoom>,
+    pub people: People,
+    /// Every room is only for the white list.
+    pub whitelist: bool,
+}
+
+#[derive(Debug, PartialEq)]
+pub struct SavedRoom {
+    pub invite: Invite,
+    pub on: bool,
+    /// This room is only for the white list.
+    pub whitelist: bool,
+    /// Those who have been there.
+    pub met: Vec<Met>,
+    /// The person has folded up those who are away.
+    pub folded: bool,
 }
 
 const THEMES: [(ThemeChoice, &str); 3] = [
@@ -79,10 +96,49 @@ fn parse(text: &str) -> Settings {
                     room: text(&room["room"]),
                     password: text(&room["password"]),
                 };
-                Some((invite, room["on"].as_bool().unwrap_or(false)))
+                Some(SavedRoom {
+                    invite,
+                    on: room["on"].as_bool().unwrap_or(false),
+                    whitelist: room["whitelist"].as_bool().unwrap_or(false),
+                    met: list(&room["met"]).iter().filter_map(met).collect(),
+                    folded: room["folded"].as_bool().unwrap_or(false),
+                })
             })
             .collect(),
+        people: People(list(&json["people"]).iter().filter_map(person).collect()),
+        whitelist: json["whitelist"].as_bool().unwrap_or(false),
     }
+}
+
+fn person(value: &Value) -> Option<Person> {
+    let person = Person {
+        passport: value["passport"].as_str().and_then(from_hex),
+        name: value["name"].as_str()?.into(),
+        number: value["number"].as_u64()?.try_into().ok()?,
+        banned: value["banned"].as_bool()?,
+        listed: value["listed"].as_bool().unwrap_or(false),
+        alias: value["alias"].as_str().unwrap_or_default().into(),
+        since: value["since"].as_u64().unwrap_or(0),
+    };
+    // Someone who is not banned is known by the passport only.
+    (person.banned || person.passport.is_some()).then_some(person)
+}
+
+fn met(value: &Value) -> Option<Met> {
+    Some(Met {
+        passport: from_hex(value["passport"].as_str()?)?,
+        at: value["at"].as_u64()?,
+    })
+}
+
+pub fn to_hex(passport: Passport) -> String {
+    passport.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+pub fn from_hex(text: &str) -> Option<Passport> {
+    let digits = text.as_bytes().chunks(2);
+    let bytes = digits.map(|two| u8::from_str_radix(str::from_utf8(two).ok()?, 16).ok());
+    bytes.collect::<Option<Vec<u8>>>()?.try_into().ok()
 }
 
 fn to_text(settings: &Settings) -> String {
@@ -93,13 +149,20 @@ fn to_text(settings: &Settings) -> String {
     let rooms: Vec<Value> = settings
         .rooms
         .iter()
-        .map(|(invite, on)| {
+        .map(|room| {
+            let invite = &room.invite;
+            let met = room.met.iter();
+            let met = met.map(|met| json!({ "passport": to_hex(met.passport), "at": met.at }));
+            let met: Vec<Value> = met.collect();
             json!({
                 "server": invite.server.address,
                 "key": invite.server.key(),
                 "room": invite.room,
                 "password": invite.password,
-                "on": on,
+                "on": room.on,
+                "whitelist": room.whitelist,
+                "met": met,
+                "folded": room.folded,
             })
         })
         .collect();
@@ -107,6 +170,22 @@ fn to_text(settings: &Settings) -> String {
         .servers
         .iter()
         .map(|server| json!({ "server": server.address, "key": server.key() }))
+        .collect();
+    let people: Vec<Value> = settings
+        .people
+        .0
+        .iter()
+        .map(|person| {
+            json!({
+                "passport": person.passport.map(to_hex),
+                "name": person.name,
+                "number": person.number,
+                "banned": person.banned,
+                "listed": person.listed,
+                "alias": person.alias,
+                "since": person.since,
+            })
+        })
         .collect();
     let json = json!({
         "nick": settings.nick,
@@ -116,6 +195,8 @@ fn to_text(settings: &Settings) -> String {
         "upnp_seen": settings.upnp_seen,
         "servers": servers,
         "rooms": rooms,
+        "people": people,
+        "whitelist": settings.whitelist,
     });
     format!("{json:#}\n")
 }
@@ -127,10 +208,28 @@ mod tests {
     #[test]
     fn settings_survive_a_round_trip() {
         let server = Server::new("203.0.113.1", "cnct-0123456789ab-").unwrap();
-        let room = |name: &str| Invite {
-            server: Server::new("play.example.org", "").unwrap(),
-            room: name.into(),
-            password: "a \"b\" = c".into(),
+        let room = |name: &str, on| SavedRoom {
+            invite: Invite {
+                server: Server::new("play.example.org", "").unwrap(),
+                room: name.into(),
+                password: "a \"b\" = c".into(),
+            },
+            on,
+            whitelist: !on,
+            met: vec![Met {
+                passport: [0x0b; 32],
+                at: 1_767_139_200,
+            }],
+            folded: on,
+        };
+        let person = |passport, number, banned| Person {
+            passport,
+            name: "Петя".into(),
+            number,
+            banned,
+            listed: !banned,
+            alias: if banned { "" } else { "Петька" }.into(),
+            since: number.into(),
         };
         let settings = Settings {
             nick: "Вася".into(),
@@ -139,7 +238,13 @@ mod tests {
             notifications: false,
             upnp_seen: true,
             servers: vec![server, Server::new("play.example.org", "").unwrap()],
-            rooms: vec![(room("Пятница"), true), (room("Суббота"), false)],
+            rooms: vec![room("Пятница", true), room("Суббота", false)],
+            people: People(vec![
+                person(Some([0xa7; 32]), 2, false),
+                person(Some([9; 32]), 1, true),
+                person(None, 1, true),
+            ]),
+            whitelist: true,
         };
         assert_eq!(parse(&to_text(&settings)), settings);
     }
@@ -158,10 +263,13 @@ mod tests {
 
     #[test]
     fn damaged_files_give_defaults() {
-        for text in ["", "{", "[]", r#"{"rooms":[{"server":"a b"}],"theme":7}"#] {
+        let people = r#"{"people":[{"passport":"7","name":"a","number":1,"banned":false},7]}"#;
+        let rooms = r#"{"rooms":[{"server":"a b"}],"theme":7}"#;
+        for text in ["", "{", "[]", rooms, people] {
             let settings = parse(text);
             assert!(settings.power && settings.rooms.is_empty() && settings.servers.is_empty());
-            assert!(settings.notifications && !settings.upnp_seen);
+            assert!(settings.notifications && !settings.upnp_seen && !settings.whitelist);
+            assert_eq!(settings.people, People::default());
             assert_eq!(settings.theme, ThemeChoice::System);
         }
     }

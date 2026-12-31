@@ -87,6 +87,7 @@ export component Press inherits Rectangle {
     // Coral controls need the coral focus ring outside, or it blends in.
     in property <length> ring-gap;
     out property <bool> hovered: touch.has-hover && root.enabled;
+    out property <bool> focused: scope.has-focus;
     callback clicked();
     border-radius: 10px;
     accessible-role: button;
@@ -205,6 +206,95 @@ export component Toggle inherits Press {
     }
 }
 
+// The part of a field where the text is.
+export component Entry inherits Rectangle {
+    in property <string> label;
+    in property <string> hint;
+    in property <InputType> input-type;
+    in property <color> tint: Look.text;
+    in property <color> shade: Look.soft;
+    in-out property <string> value;
+    out property <bool> focused: input.has-focus;
+    callback accepted();
+    callback escaped();
+    public function take-focus() {
+        input.focus();
+    }
+    ContextMenuArea {
+        Menu {
+            MenuItem {
+                title: "Вырезать";
+                activated => { input.cut(); }
+            }
+            MenuItem {
+                title: "Копировать";
+                activated => { input.copy(); }
+            }
+            MenuItem {
+                title: "Вставить";
+                activated => { input.paste(); }
+            }
+            MenuItem {
+                title: "Выделить всё";
+                activated => { input.select-all(); }
+            }
+        }
+        // Clicks beside the text belong to the field as well.
+        TouchArea {
+            mouse-cursor: text;
+            clicked => { input.focus(); }
+        }
+        area := Rectangle {
+            x: 14px;
+            width: parent.width - 28px;
+            clip: true;
+            if input.text == "" && input.preedit-text == "": Text {
+                width: 100%;
+                height: 100%;
+                text: root.hint;
+                font-size: 15px;
+                color: root.shade;
+                overflow: elide;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+            input := TextInput {
+                x: 0px;
+                width: max(area.width, self.preferred-width + 2px);
+                height: 100%;
+                text <=> root.value;
+                input-type: root.input-type;
+                font-size: 15px;
+                color: root.tint;
+                selection-background-color: Look.coral;
+                selection-foreground-color: Look.ink;
+                single-line: true;
+                vertical-alignment: center;
+                accessible-role: text-input;
+                accessible-label: root.label;
+                accessible-placeholder-text: root.hint;
+                accepted => { root.accepted(); }
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        root.escaped();
+                    }
+                    reject
+                }
+                // Keeps the cursor in sight when the text is longer than the field.
+                cursor-position-changed(cursor) => {
+                    if !self.has-focus {
+                        self.x = 0px;
+                    } else if cursor.x + self.x < 0px {
+                        self.x = -cursor.x;
+                    } else if cursor.x + self.x > area.width - 2px {
+                        self.x = area.width - cursor.x - 2px;
+                    }
+                }
+            }
+        }
+    }
+}
+
 export component Field inherits VerticalLayout {
     in property <string> label;
     in property <string> hint;
@@ -220,75 +310,15 @@ export component Field inherits VerticalLayout {
     Rectangle {
         height: 44px;
         border-radius: 10px;
-        border-width: input.has-focus ? 2px : 1px;
-        border-color: input.has-focus ? Look.coral : Look.edge;
+        border-width: entry.focused ? 2px : 1px;
+        border-color: entry.focused ? Look.coral : Look.edge;
         background: Look.card;
-        ContextMenuArea {
-            Menu {
-                MenuItem {
-                    title: "Вырезать";
-                    activated => { input.cut(); }
-                }
-                MenuItem {
-                    title: "Копировать";
-                    activated => { input.copy(); }
-                }
-                MenuItem {
-                    title: "Вставить";
-                    activated => { input.paste(); }
-                }
-                MenuItem {
-                    title: "Выделить всё";
-                    activated => { input.select-all(); }
-                }
-            }
-            // Clicks beside the text belong to the field as well.
-            TouchArea {
-                mouse-cursor: text;
-                clicked => { input.focus(); }
-            }
-            area := Rectangle {
-                x: 14px;
-                width: parent.width - 28px;
-                clip: true;
-                if input.text == "" && input.preedit-text == "": Text {
-                    width: 100%;
-                    height: 100%;
-                    text: root.hint;
-                    font-size: 15px;
-                    color: Look.soft;
-                    overflow: elide;
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
-                input := TextInput {
-                    x: 0px;
-                    width: max(area.width, self.preferred-width + 2px);
-                    height: 100%;
-                    text <=> root.value;
-                    input-type: root.input-type;
-                    font-size: 15px;
-                    color: Look.text;
-                    selection-background-color: Look.coral;
-                    selection-foreground-color: Look.ink;
-                    single-line: true;
-                    vertical-alignment: center;
-                    accessible-role: text-input;
-                    accessible-label: root.label;
-                    accessible-placeholder-text: root.hint;
-                    accepted => { root.accepted(); }
-                    // Keeps the cursor in sight when the text is longer than the field.
-                    cursor-position-changed(cursor) => {
-                        if !self.has-focus {
-                            self.x = 0px;
-                        } else if cursor.x + self.x < 0px {
-                            self.x = -cursor.x;
-                        } else if cursor.x + self.x > area.width - 2px {
-                            self.x = area.width - cursor.x - 2px;
-                        }
-                    }
-                }
-            }
+        entry := Entry {
+            label: root.label;
+            hint: root.hint;
+            input-type: root.input-type;
+            value <=> root.value;
+            accepted => { root.accepted(); }
         }
     }
 }

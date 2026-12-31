@@ -16,13 +16,19 @@ const ASLEEP: Duration = Duration::from_secs(2 * 60);
 pub struct Friends {
     joined: Option<Instant>,
     updated: Option<Instant>,
-    /// When each friend was seen last.
+    /// When each friend was seen last. By the key, because names change.
     seen: HashMap<String, Instant>,
 }
 
 impl Friends {
-    /// Takes the names in the room and gives back the ones who have just come.
-    pub fn news(&mut self, online: bool, names: &[&str], now: Instant) -> Vec<String> {
+    /// Takes the key and the name of everybody in the room and gives back the names of those
+    /// who have just come.
+    pub fn news(
+        &mut self,
+        online: bool,
+        present: &[(String, String)],
+        now: Instant,
+    ) -> Vec<String> {
         let last = self.updated.replace(now);
         if !online || last.is_some_and(|last| now.duration_since(last) > ASLEEP) {
             self.joined = None;
@@ -34,10 +40,10 @@ impl Friends {
         self.seen
             .retain(|_, last| now.duration_since(*last) < BREAK);
         let mut news = Vec::new();
-        for name in names {
-            let known = self.seen.insert((*name).into(), now).is_some();
+        for (key, name) in present {
+            let known = self.seen.insert(key.clone(), now).is_some();
             if !known && now.duration_since(joined) >= ARRIVAL {
-                news.push((*name).into());
+                news.push(name.clone());
             }
         }
         news
@@ -63,24 +69,49 @@ mod tests {
     fn only_arrivals_are_news() {
         let start = Instant::now();
         let at = |seconds| start + Duration::from_secs(seconds);
+        let room = |names: &[&str]| -> Vec<_> {
+            let pair = |name: &&str| (name.to_string(), name.to_string());
+            names.iter().map(pair).collect()
+        };
         let mut friends = Friends::default();
-        assert!(friends.news(false, &[], at(0)).is_empty());
-        assert!(friends.news(true, &["Петя"], at(5)).is_empty());
-        assert_eq!(friends.news(true, &["Вася", "Петя"], at(60)), ["Вася"]);
-        assert!(friends.news(true, &["Вася", "Петя"], at(65)).is_empty());
+        assert!(friends.news(false, &room(&[]), at(0)).is_empty());
+        assert!(friends.news(true, &room(&["Петя"]), at(5)).is_empty());
+        assert_eq!(
+            friends.news(true, &room(&["Вася", "Петя"]), at(60)),
+            ["Вася"]
+        );
+        assert!(
+            friends
+                .news(true, &room(&["Вася", "Петя"]), at(65))
+                .is_empty()
+        );
         // Вася drops out for a minute, and then for good.
-        assert!(friends.news(true, &["Петя"], at(70)).is_empty());
-        assert!(friends.news(true, &["Вася", "Петя"], at(130)).is_empty());
+        assert!(friends.news(true, &room(&["Петя"]), at(70)).is_empty());
+        assert!(
+            friends
+                .news(true, &room(&["Вася", "Петя"]), at(130))
+                .is_empty()
+        );
         for seconds in (140..=500).step_by(60) {
-            assert!(friends.news(true, &["Петя"], at(seconds)).is_empty());
+            assert!(friends.news(true, &room(&["Петя"]), at(seconds)).is_empty());
         }
-        assert_eq!(friends.news(true, &["Вася", "Петя"], at(505)), ["Вася"]);
+        assert_eq!(
+            friends.news(true, &room(&["Вася", "Петя"]), at(505)),
+            ["Вася"]
+        );
         // Nobody has come while the computer was asleep.
-        assert!(friends.news(true, &["Петя", "Оля"], at(5000)).is_empty());
-        assert_eq!(friends.news(true, &["Вася"], at(5030)), ["Вася"]);
+        assert!(
+            friends
+                .news(true, &room(&["Петя", "Оля"]), at(5000))
+                .is_empty()
+        );
+        assert_eq!(friends.news(true, &room(&["Вася"]), at(5030)), ["Вася"]);
         // Joining again is silent.
-        assert!(friends.news(false, &[], at(5031)).is_empty());
-        assert!(friends.news(true, &["Лёха"], at(5032)).is_empty());
+        assert!(friends.news(false, &room(&[]), at(5031)).is_empty());
+        assert!(friends.news(true, &room(&["Лёха"]), at(5032)).is_empty());
+        // A new name is not a new friend.
+        let renamed = [("Лёха".to_string(), "Алексей".to_string())];
+        assert!(friends.news(true, &renamed, at(5060)).is_empty());
     }
 
     #[test]

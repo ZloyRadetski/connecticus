@@ -1,13 +1,18 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod ago;
 mod firewall;
 mod friends;
+mod guard;
 mod invite;
+mod passport;
+mod people;
 mod platform;
 mod quality;
 mod report;
 mod room;
 mod rooms;
+mod search;
 mod session;
 mod settings;
 mod update;
@@ -27,7 +32,7 @@ use std::{
 use invite::{Invite, Server};
 use rooms::Rooms;
 use session::Session;
-use slint::{ComponentHandle, Timer, TimerMode};
+use slint::{ComponentHandle, Model, ModelRc, Timer, TimerMode};
 
 slint::include_modules!();
 
@@ -66,11 +71,16 @@ fn main() -> Result<(), slint::PlatformError> {
         settings.nick = user_name();
     }
     ui.set_nick((&settings.nick).into());
+    ui.set_initial(rooms::initial(&settings.nick).into());
     ui.set_theme(settings.theme);
     ui.set_notifications(settings.notifications);
     ui.invoke_apply_theme(settings.theme);
     let rooms: Shared = Rc::new(RefCell::new(Rooms::new(&ui, settings)));
     wire_rooms(&ui, &rooms);
+    wire_bans(&ui, &rooms);
+    wire_whitelist(&ui, &rooms);
+    wire_friend(&ui, &rooms);
+    wire_search(&ui);
     wire_hints(&ui, &rooms);
     wire_settings(&ui, &rooms);
     rooms.borrow_mut().resume();
@@ -244,6 +254,101 @@ fn wire_rooms(ui: &App, rooms: &Shared) {
     });
 }
 
+fn wire_bans(ui: &App, rooms: &Shared) {
+    ui.on_ban({
+        let rooms = rooms.clone();
+        move |index, ip| rooms.borrow_mut().ban(index as usize, &ip)
+    });
+    ui.on_unban({
+        let rooms = rooms.clone();
+        move |index, ip| rooms.borrow_mut().unban(index as usize, &ip)
+    });
+    ui.on_trust({
+        let rooms = rooms.clone();
+        move |index, ip| rooms.borrow_mut().trust(index as usize, &ip)
+    });
+    ui.on_unban_at({
+        let rooms = rooms.clone();
+        move |index| rooms.borrow_mut().unban_at(index as usize)
+    });
+}
+
+fn wire_whitelist(ui: &App, rooms: &Shared) {
+    ui.on_toggle_whitelist({
+        let rooms = rooms.clone();
+        move || rooms.borrow_mut().toggle_whitelist()
+    });
+    ui.on_toggle_room_whitelist({
+        let rooms = rooms.clone();
+        move |index| rooms.borrow_mut().toggle_room_whitelist(index as usize)
+    });
+    ui.on_list({
+        let rooms = rooms.clone();
+        move |index, ip, listed| rooms.borrow_mut().list(index as usize, &ip, listed)
+    });
+    ui.on_unlist_at({
+        let rooms = rooms.clone();
+        move |index| rooms.borrow_mut().unlist_at(index as usize)
+    });
+}
+
+fn wire_friend(ui: &App, rooms: &Shared) {
+    ui.on_load_friend({
+        let rooms = rooms.clone();
+        move |index, ip| rooms.borrow_mut().load_friend(index as usize, &ip)
+    });
+    ui.on_forget({
+        let rooms = rooms.clone();
+        move |index, id| rooms.borrow_mut().forget(index as usize, &id)
+    });
+    ui.on_fold_away({
+        let rooms = rooms.clone();
+        move |index| rooms.borrow_mut().fold_away(index as usize)
+    });
+    ui.on_save_friend({
+        let (weak, rooms) = (ui.as_weak(), rooms.clone());
+        move || {
+            let ui = weak.unwrap();
+            let saved = rooms.borrow_mut().save_friend(&ui.get_friend_alias());
+            match saved {
+                Ok(()) => ui.invoke_go_home(),
+                Err(message) => ui.invoke_fail(message.into()),
+            }
+        }
+    });
+}
+
+fn wire_search(ui: &App) {
+    ui.on_cut(|name, query| {
+        let part = search::find(&name, &query).unwrap_or(0..0);
+        Cut {
+            before: name[..part.start].into(),
+            hit: name[part.clone()].into(),
+            after: name[part.end..].into(),
+        }
+    });
+    ui.on_has_friend(|peers, query| has_friend(&peers, &query));
+    ui.on_finds(|rooms, query| {
+        let found = |room: RoomRow| {
+            search::find(&room.name, &query).is_some() || has_friend(&room.peers, &query)
+        };
+        query.trim().is_empty() || rows(&rooms).any(found)
+    });
+}
+
+fn has_friend(peers: &ModelRc<PeerRow>, query: &str) -> bool {
+    rows(peers).any(|peer| search::find(&peer.name, query).is_some())
+}
+
+/// The window asks again when any of the rows changes.
+fn rows<T: 'static>(model: &ModelRc<T>) -> impl Iterator<Item = T> {
+    model.model_tracker().track_row_count_changes();
+    (0..model.row_count()).filter_map(|row| {
+        model.model_tracker().track_row_data_changes(row);
+        model.row_data(row)
+    })
+}
+
 fn wire_hints(ui: &App, rooms: &Shared) {
     ui.on_open_firewall({
         let weak = ui.as_weak();
@@ -360,6 +465,7 @@ fn nick(ui: &App) -> String {
         nick = user_name();
     }
     ui.set_nick((&nick).into());
+    ui.set_initial(rooms::initial(&nick).into());
     nick
 }
 

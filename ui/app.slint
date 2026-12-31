@@ -1,21 +1,57 @@
 import { AboutSlint, ScrollView } from "std-widgets.slint";
 import { Body, Btn, Card, Field, Icon, Look, NavRow, Press, Soft, SwitchRow, ThemeChoice, ThemePicker, Title } from "widgets.slint";
-import { HomeScene, LogoScene, LooseCable, PageHeader, PlugProgress, Tide, TitleBar } from "scene.slint";
+import { HomeScene, LogoScene, LooseCable, PageHeader, PlugProgress, SearchHeader, Tide, TitleBar } from "scene.slint";
 import "fonts/Rubik-Regular.ttf";
 import "fonts/Rubik-Medium.ttf";
-import { Hint, PeerRow, RoomCard, RoomRow } from "room.slint";
+import { Access, Hint, PeerRow, RoomCard, RoomRow } from "room.slint";
+import { Cut, FoundRoom, NothingFound } from "search.slint";
 import { ServerLine, ServerRow } from "server.slint";
 
-export { Hint, PeerRow, RoomRow, ServerRow, ThemeChoice }
+export { Access, Cut, Hint, PeerRow, RoomRow, ServerRow, ThemeChoice }
 
 enum Page {
     home,
+    search,
     add,
     settings,
     servers,
     server,
+    friend,
+    banned,
+    whitelist,
     report,
     about,
+}
+
+// People with a button beside each.
+component NameList inherits Card {
+    in property <[string]> names;
+    in property <string> action;
+    callback chosen(index: int);
+    VerticalLayout {
+        padding: 4px;
+        for name[index] in root.names: HorizontalLayout {
+            height: 52px;
+            padding-left: 12px;
+            padding-right: 4px;
+            spacing: 8px;
+            Body {
+                text: name;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                overflow: elide;
+                vertical-alignment: center;
+            }
+            VerticalLayout {
+                alignment: center;
+                Btn {
+                    height: 40px;
+                    text: root.action;
+                    clicked => { root.chosen(index); }
+                }
+            }
+        }
+    }
 }
 
 export component Tray inherits SystemTrayIcon {
@@ -46,10 +82,13 @@ export component Tray inherits SystemTrayIcon {
 
 export component App inherits Window {
     in-out property <string> nick;
+    // The first letter of the nick.
+    in property <string> initial;
     in property <ThemeChoice> theme;
     in property <bool> power;
     in property <bool> connected;
     in property <[RoomRow]> rooms;
+    property <string> query;
     in-out property <string> room;
     in-out property <string> password;
     in-out property <string> server-address;
@@ -67,6 +106,15 @@ export component App inherits Window {
     in property <bool> notifications;
     // The system is asking for the password.
     in property <bool> opening-firewall;
+    // Names of the banned people.
+    in property <[string]> banned;
+    // Names in the white list.
+    in property <[string]> listed;
+    // The friend on the page where they get a name.
+    in property <string> friend-nick;
+    in-out property <string> friend-alias;
+    // Every room lets in only them.
+    in property <bool> whitelist;
     in property <string> version;
     in property <string> update-version;
     in-out property <bool> updating;
@@ -85,6 +133,24 @@ export component App inherits Window {
     callback remove-room(index: int);
     callback save-file(index: int);
     pure callback invite-text(index: int) -> string;
+    callback ban(room: int, ip: string);
+    callback unban(room: int, ip: string);
+    callback trust(room: int, ip: string);
+    // The place in the list of the banned.
+    callback unban-at(index: int);
+    callback toggle-whitelist();
+    callback toggle-room-whitelist(room: int);
+    callback list(room: int, ip: string, listed: bool);
+    // The place in the white list.
+    callback unlist-at(index: int);
+    // Fills the page; false if the friend is gone.
+    callback load-friend(room: int, ip: string) -> bool;
+    callback save-friend();
+    callback forget(room: int, ip: string);
+    callback fold-away(room: int);
+    pure callback cut(name: string, query: string) -> Cut;
+    pure callback has-friend(peers: [PeerRow], query: string) -> bool;
+    pure callback finds(rooms: [RoomRow], query: string) -> bool;
     callback add-room(create: bool);
     callback open-file();
     callback nick-edited();
@@ -300,6 +366,10 @@ export component App inherits Window {
                     detail: root.rooms.length == 0 ? "Комнат пока нет" : root.power ? "как " + root.nick : "Комнаты спят";
                     toggle => { root.toggle-power(); }
                     settings => { root.go(Page.settings); }
+                    search => {
+                        root.query = "";
+                        root.go(Page.search);
+                    }
                 }
                 ScrollView {
                     vertical-stretch: 1;
@@ -325,11 +395,11 @@ export component App inherits Window {
                         for room[index] in root.rooms: RoomCard {
                             room: room;
                             nick: root.nick;
+                            initial: root.initial;
                             power: root.power;
                             glow: root.glow;
                             index: index;
                             total: root.rooms.length;
-                            narrow: root.width < 380px;
                             toggle => { root.toggle-room(index); }
                             save-file => { root.save-file(index); }
                             remove => { root.remove-room(index); }
@@ -339,6 +409,19 @@ export component App inherits Window {
                             hide-upnp-hint => { root.hide-upnp-hint(); }
                             save-report => { root.save-report(); }
                             copy(ip) => { root.copy(ip); }
+                            ban(ip) => { root.ban(index, ip); }
+                            unban(ip) => { root.unban(index, ip); }
+                            trust(ip) => { root.trust(index, ip); }
+                            list(ip, listed) => { root.list(index, ip, listed); }
+                            rename(ip) => {
+                                if root.load-friend(index, ip) {
+                                    root.go(Page.friend);
+                                }
+                            }
+                            forget(ip) => { root.forget(index, ip); }
+                            fold-away => { root.fold-away(index); }
+                            whitelist-everywhere: root.whitelist;
+                            toggle-whitelist => { root.toggle-room-whitelist(index); }
                             copy-invite => {
                                 root.copy(root.invite-text(index));
                                 root.say("Название и пароль скопированы");
@@ -374,6 +457,39 @@ export component App inherits Window {
                             primary: true;
                             clicked => { root.update(); }
                         }
+                    }
+                }
+            }
+
+            if !root.updating && Tide.turned && root.page == Page.search: VerticalLayout {
+                SearchHeader {
+                    home: root.home-sea;
+                    query <=> root.query;
+                    back => { root.go-home(); }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 16px;
+                        padding-top: 12px;
+                        padding-bottom: 4px;
+                        for room[index] in root.rooms: VerticalLayout {
+                            if root.finds([room], root.query): VerticalLayout {
+                                padding-bottom: 12px;
+                                FoundRoom {
+                                    room: room;
+                                    query: root.query;
+                                    live: root.power && room.on;
+                                    cut(name, query) => { root.cut(name, query) }
+                                    has-friend(peers, query) => { root.has-friend(peers, query) }
+                                    opened => { root.go-home(); }
+                                    toggle => { root.toggle-room(index); }
+                                    copy(ip) => { root.copy(ip); }
+                                }
+                            }
+                        }
+                        if !root.finds(root.rooms, root.query): NothingFound { }
                     }
                 }
             }
@@ -535,6 +651,22 @@ export component App inherits Window {
                                     }
                                 }
                                 NavRow {
+                                    title: "Белый список";
+                                    value: root.whitelist ? "Включён везде" : root.listed.length > 0 ? root.listed.length : "Никого";
+                                    clicked => {
+                                        root.nick-edited();
+                                        root.go(Page.whitelist);
+                                    }
+                                }
+                                NavRow {
+                                    title: "Блокировки";
+                                    value: root.banned.length > 0 ? root.banned.length : "Никого";
+                                    clicked => {
+                                        root.nick-edited();
+                                        root.go(Page.banned);
+                                    }
+                                }
+                                NavRow {
                                     title: "Отчёт о проблеме";
                                     clicked => {
                                         root.nick-edited();
@@ -643,6 +775,111 @@ export component App inherits Window {
                             primary: true;
                             horizontal-stretch: 1;
                             clicked => { root.save-server(root.edited); }
+                        }
+                    }
+                }
+            }
+
+            if !root.updating && Tide.turned && root.page == Page.friend: VerticalLayout {
+                PageHeader {
+                    home: root.home-sea;
+                    title: "Имя друга";
+                    back => { root.go-home(); }
+                }
+                VerticalLayout {
+                    padding: 24px;
+                    padding-top: 12px;
+                    spacing: 20px;
+                    Body {
+                        text: "Сейчас ник друга: " + root.friend-nick + ". Ваше имя для него видите только вы, и оно останется, даже если ник поменяется.";
+                        color: Look.soft;
+                        wrap: word-wrap;
+                    }
+                    Field {
+                        label: "Имя";
+                        hint: root.friend-nick;
+                        value <=> root.friend-alias;
+                        accepted => { root.save-friend(); }
+                    }
+                    Soft {
+                        text: "Чтобы снова видеть ник, оставьте поле пустым.";
+                        wrap: word-wrap;
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    Btn {
+                        text: "Сохранить";
+                        primary: true;
+                        clicked => { root.save-friend(); }
+                    }
+                }
+            }
+
+            if !root.updating && Tide.turned && root.page == Page.banned: VerticalLayout {
+                PageHeader {
+                    home: root.home-sea;
+                    title: "Блокировки";
+                    back => { root.go(Page.settings); }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 24px;
+                        padding-top: 12px;
+                        spacing: 16px;
+                        Body {
+                            text: root.banned.length == 0 ? "Здесь никого нет. Заблокировать друга можно в меню «…» рядом с его именем."
+                                : "Они остаются в комнате, но не могут зайти к вам, а вы к ним. Блокировка действует только у вас, во всех комнатах.";
+                            color: Look.soft;
+                            wrap: word-wrap;
+                        }
+                        if root.banned.length > 0: NameList {
+                            names: root.banned;
+                            action: "Разблокировать";
+                            chosen(index) => { root.unban-at(index); }
+                        }
+                    }
+                }
+            }
+
+            if !root.updating && Tide.turned && root.page == Page.whitelist: VerticalLayout {
+                PageHeader {
+                    home: root.home-sea;
+                    title: "Белый список";
+                    back => { root.go(Page.settings); }
+                }
+                ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        padding: 24px;
+                        padding-top: 12px;
+                        spacing: 16px;
+                        Card {
+                            VerticalLayout {
+                                padding: 4px;
+                                SwitchRow {
+                                    title: "Включить везде";
+                                    note: "Во всех комнатах";
+                                    checked: root.whitelist;
+                                    toggled => { root.toggle-whitelist(); }
+                                }
+                            }
+                        }
+                        Body {
+                            text: "К вам смогут подключаться только люди из списка. Для одной комнаты это включается в её меню «…».";
+                            color: Look.soft;
+                            wrap: word-wrap;
+                        }
+                        if root.listed.length == 0: Body {
+                            text: "В списке пока никого. Добавить друга можно в меню «…» рядом с его именем.";
+                            color: Look.soft;
+                            wrap: word-wrap;
+                        }
+                        if root.listed.length > 0: NameList {
+                            names: root.listed;
+                            action: "Убрать";
+                            chosen(index) => { root.unlist-at(index); }
                         }
                     }
                 }

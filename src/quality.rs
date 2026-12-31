@@ -9,6 +9,14 @@ const BAD_LOSS: u32 = 2;
 const JUMP_MS: u32 = 50;
 const BAD_JUMPS: usize = 3;
 
+#[derive(Debug, PartialEq)]
+pub enum Problem {
+    /// In percent.
+    Loss(u32),
+    /// The lowest and the highest ping.
+    Jumps(u32, u32),
+}
+
 /// What is remembered about one friend.
 pub struct Quality {
     pub since: Instant,
@@ -34,16 +42,16 @@ impl Quality {
     }
 
     /// What is wrong, or nothing.
-    pub fn problem(&self) -> Option<String> {
+    pub fn problem(&self) -> Option<Problem> {
         if self.loss >= BAD_LOSS {
-            return Some(format!("Нестабильно, потери {}%", self.loss));
+            return Some(Problem::Loss(self.loss));
         }
         let (low, high) = (self.pings.iter().min()?, self.pings.iter().max()?);
         let jumps = self.pings.iter().filter(|ms| **ms > low + JUMP_MS).count();
         // When most answers are slow, the ping is just high.
         (BAD_JUMPS..=SAMPLES - BAD_JUMPS)
             .contains(&jumps)
-            .then(|| format!("Нестабильно, пинг {low}–{high} мс"))
+            .then_some(Problem::Jumps(*low, *high))
     }
 
     pub fn ping(&self) -> Option<u32> {
@@ -57,7 +65,7 @@ impl Quality {
 mod tests {
     use super::*;
 
-    fn problem(pings: &[u32], loss: u32) -> Option<String> {
+    fn problem(pings: &[u32], loss: u32) -> Option<Problem> {
         let mut quality = Quality::new();
         for ping in pings {
             quality.add(Some(*ping), loss);
@@ -71,10 +79,10 @@ mod tests {
         assert_eq!(problem(&[10, 12, 46, 11, 9, 10], 1), None);
         assert_eq!(problem(&[10, 90, 11, 12, 10, 9, 10, 11], 0), None);
         assert_eq!(problem(&[200; 8], 0), None);
-        assert_eq!(problem(&[10], 4).unwrap(), "Нестабильно, потери 4%");
+        assert_eq!(problem(&[10], 4), Some(Problem::Loss(4)));
         assert_eq!(
-            problem(&[10, 90, 11, 120, 10, 95, 12, 11], 0).unwrap(),
-            "Нестабильно, пинг 10–120 мс"
+            problem(&[10, 90, 11, 120, 10, 95, 12, 11], 0),
+            Some(Problem::Jumps(10, 120))
         );
         // The route changed once and stayed so.
         assert_eq!(problem(&[10, 10, 90, 90, 90, 90, 90, 90], 0), None);

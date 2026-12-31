@@ -1,4 +1,4 @@
-import { IconBtn, Look, Toggle } from "widgets.slint";
+import { Entry, IconBtn, Look, Toggle } from "widgets.slint";
 
 // The sea behind the octopus. Its lower edge is a wave in the color of the page.
 component Sea inherits Rectangle {
@@ -126,6 +126,7 @@ export component HomeScene inherits Sea {
     in property <int> rooms;
     callback toggle();
     callback settings();
+    callback search();
     // The octopus leaves together with the shore, and its cables stay joined.
     property <length> lift: self.height - 188px;
     height: Tide.shore(188px);
@@ -201,6 +202,16 @@ export component HomeScene inherits Sea {
             }
         }
     }
+    if root.rooms > 0: IconBtn {
+        x: parent.width - self.width - 48px;
+        y: 12px;
+        icon: @image-url("icons/search.svg");
+        label: "Поиск";
+        opacity: Tide.clear;
+        tint: Look.foam;
+        glow: #fff3ea1f;
+        clicked => { root.search(); }
+    }
     IconBtn {
         x: parent.width - self.width - 12px;
         y: 12px;
@@ -271,6 +282,57 @@ export component PageHeader inherits Sea {
         font-size: 22px;
         font-weight: 500;
         vertical-alignment: center;
+    }
+}
+
+// The header of the page with the search has the field in place of the title.
+export component SearchHeader inherits Sea {
+    // The height of the sea on the home page.
+    in property <length> home;
+    in-out property <string> query;
+    callback back();
+    height: Tide.shore(root.home);
+    init => { entry.take-focus(); }
+    Shore { y: parent.height - self.height; }
+    IconBtn {
+        x: 12px;
+        y: 20px;
+        icon: @image-url("icons/back.svg");
+        label: "Назад";
+        opacity: Tide.clear;
+        tint: Look.foam;
+        glow: #fff3ea1f;
+        clicked => { root.back(); }
+    }
+    Rectangle {
+        x: 56px;
+        y: 16px;
+        width: root.width - 72px;
+        height: 44px;
+        border-radius: 12px;
+        background: Look.foam;
+        opacity: Tide.clear;
+        entry := Entry {
+            x: 0px;
+            width: parent.width - (root.query == "" ? 0px : 40px);
+            label: "Найти комнату или друга";
+            hint: "Комната или друг";
+            tint: Look.ink;
+            shade: #48656a;
+            value <=> root.query;
+            escaped => { root.back(); }
+        }
+        if root.query != "": IconBtn {
+            x: parent.width - self.width - 4px;
+            icon: @image-url("icons/close.svg");
+            label: "Очистить";
+            tint: #48656a;
+            glow: #0a4a521f;
+            clicked => {
+                root.query = "";
+                entry.take-focus();
+            }
+        }
     }
 }
 

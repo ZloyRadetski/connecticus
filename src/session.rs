@@ -2,8 +2,8 @@
 
 use std::{
     fs::{self, File},
-    io,
-    net::TcpListener,
+    io::{self, Write},
+    net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -14,15 +14,26 @@ use std::{
     time::{Duration, Instant},
 };
 
+use ed25519_dalek::SigningKey;
 use serde_json::Value;
 
-use crate::{firewall, invite::Invite, platform, room};
+use crate::{
+    firewall,
+    guard::{self, Allowed},
+    invite::Invite,
+    passport::{Desk, Passport},
+    people::{Shared, Verdict},
+    platform,
+    room::{self, Credentials},
+};
 
 const TICK: Duration = Duration::from_millis(50);
 /// Friends usually appear within this time after the start.
 const SETTLING: Duration = Duration::from_secs(30);
 const START_TIMEOUT: Duration = Duration::from_secs(20);
 const KEPT_IDS: usize = 8;
+/// After something about the bans has failed.
+const RETRY: Duration = Duration::from_secs(2);
 /// What the core writes to its log when Windows refuses the network adapter. The core stays in
 /// the room without an address and keeps trying.
 const NO_ADAPTER: &str = "Failed to create adapter";
@@ -30,17 +41,23 @@ const NO_ADAPTER: &str = "Failed to create adapter";
 /// Nobody looks at a minimized window, so the rooms are asked less often.
 pub static MINIMIZED: AtomicBool = AtomicBool::new(false);
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Peer {
+    /// A new one for every run of the core.
+    pub id: String,
     pub name: String,
     pub ip: String,
     pub ping_ms: Option<u32>,
     /// Percent of lost packets. Behind the relay only the way to the relay is known.
     pub loss: u32,
     pub direct: bool,
+    /// Checked, if known.
+    pub passport: Option<Passport>,
+    /// The core does not let packets of this friend through.
+    pub closed: bool,
 }
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
     pub my_ip: String,
     pub relay_online: bool,
@@ -51,6 +68,22 @@ pub struct Snapshot {
     pub blocked: bool,
     /// Why there is no address yet, if the reason is known.
     pub problem: String,
+}
+
+/// What a room needs to know about people.
+#[derive(Clone)]
+pub struct Doorman {
+    pub key: Arc<SigningKey>,
+    pub people: Shared,
+    /// The room is only for the white list. The window changes it while the room is running.
+    pub strict: Arc<AtomicBool>,
+}
+
+impl Doorman {
+    /// Whether anybody has to stay outside. Otherwise the core does not need a filter.
+    fn picks(&self) -> bool {
+        self.strict.load(Ordering::Relaxed) || self.people.lock().has_bans()
+    }
 }
 
 pub enum Event {
@@ -70,13 +103,14 @@ impl Session {
         previous: Option<Session>,
         nick: String,
         invite: Invite,
+        doorman: Doorman,
         on_event: impl Fn(Event) + Send + 'static,
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let thread = thread::spawn(move || {
             drop(previous);
-            if let Err(message) = run(&nick, &invite, &stopped, &on_event)
+            if let Err(message) = run(&nick, &invite, doorman, &stopped, &on_event)
                 && !stopped.load(Ordering::Relaxed)
             {
                 on_event(Event::Failed(message));
@@ -106,6 +140,7 @@ impl Drop for Session {
 fn run(
     nick: &str,
     invite: &Invite,
+    doorman: Doorman,
     stop: &AtomicBool,
     on_event: &impl Fn(Event),
 ) -> Result<(), String> {
@@ -123,43 +158,54 @@ fn run(
     let log =
         platform::private_file(&log_path).map_err(|e| format!("Не удалось создать журнал: {e}"))?;
 
-    let relay = &invite.server.address;
+    let door = Door::new(doorman, &bin, &rpc, &log_path, &keys);
+    // The rules can be changed later only if every setting of the network comes from a file.
+    // Its secrets stay out of the arguments, which are visible to every local user.
+    let settings = log_path.with_extension("toml");
+    let text = config(nick, &invite.server.address, &keys, no_tun) + &door.config();
+    platform::private_file(&settings)
+        .and_then(|mut file| file.write_all(text.as_bytes()))
+        .map_err(|e| format!("Не удалось записать настройки сети: {e}"))?;
     let mut command = platform::core_command(&core);
     command
-        // Secrets go through the environment: arguments are visible to every local user.
-        .env("ET_NETWORK_NAME", &keys.network)
-        .env("ET_NETWORK_SECRET", &keys.secret)
-        .args([
-            "--hostname",
-            nick,
-            "--rpc-portal",
-            &rpc,
-            "--dhcp",
-            &keys.subnet,
-            "--dev-name",
-            &format!("cnct-{}", keys.id),
-        ])
-        .args(["--listeners", "tcp://0.0.0.0:0", "udp://0.0.0.0:0"])
-        .args([
-            "--peers",
-            &format!("tcp://{relay}"),
-            &format!("udp://{relay}"),
-        ])
-        .args(["--console-log-level", "warn"])
+        .arg("-c")
+        .arg(&settings)
+        // Names may contain "$".
+        .arg("--disable-env-parsing")
+        .args(["--rpc-portal", &rpc, "--console-log-level", "warn"])
         .arg("--state-dir")
         .arg(crate::data_dir())
         .current_dir(&bin);
-    if no_tun {
-        command.args(["--no-tun", "true"]);
-    } else if cfg!(windows) {
-        command.args(["--enable-udp-broadcast-relay", "true"]);
-    }
     let mut child =
         spawn(command, log).map_err(|e| format!("Не удалось запустить easytier-core: {e}"))?;
 
-    let result = watch(&mut child, &bin, &rpc, &log_path, stop, on_event);
+    let result = watch(&mut child, &bin, &rpc, &log_path, door, stop, on_event);
     platform::stop(&mut child);
+    // It holds the keys of a room that may be removed next.
+    let _ = fs::remove_file(settings);
     result
+}
+
+/// The settings of the core.
+fn config(nick: &str, relay: &str, keys: &Credentials, no_tun: bool) -> String {
+    // TOML and JSON write strings the same way, apart from this character.
+    let quote = |text: &str| Value::from(text.replace('\u{7f}', "")).to_string();
+    let broadcast = cfg!(windows) && !no_tun;
+    [
+        format!("hostname = {}", quote(nick)),
+        format!("dhcp = {}", quote(&keys.subnet)),
+        r#"listeners = ["tcp://0.0.0.0:0", "udp://0.0.0.0:0"]"#.into(),
+        "\n[network_identity]".into(),
+        format!("network_name = {}", quote(&keys.network)),
+        format!("network_secret = {}", quote(&keys.secret)),
+        format!("\n[[peer]]\nuri = {}", quote(&format!("tcp://{relay}"))),
+        format!("\n[[peer]]\nuri = {}", quote(&format!("udp://{relay}"))),
+        "\n[flags]".into(),
+        format!("dev_name = {}", quote(&format!("cnct-{}", keys.id))),
+        format!("no_tun = {no_tun}"),
+        format!("enable_udp_broadcast_relay = {broadcast}\n"),
+    ]
+    .join("\n")
 }
 
 fn spawn(mut command: Command, log: File) -> io::Result<Child> {
@@ -168,11 +214,108 @@ fn spawn(mut command: Command, log: File) -> io::Result<Child> {
     Ok(child)
 }
 
+/// Lets into one room only those who may come in.
+struct Door {
+    doorman: Doorman,
+    desk: Option<Desk>,
+    cli: PathBuf,
+    rpc: String,
+    file: PathBuf,
+    subnet: String,
+    /// What the core does now.
+    allowed: Allowed,
+    /// The last failure, until something works again.
+    failed: Option<Instant>,
+}
+
+impl Door {
+    fn new(doorman: Doorman, bin: &Path, rpc: &str, log: &Path, keys: &Credentials) -> Self {
+        // Nobody has shown a passport yet.
+        let allowed = doorman.picks().then(Vec::new);
+        Self {
+            doorman,
+            desk: None,
+            cli: bin.join(platform::CLI),
+            rpc: rpc.into(),
+            file: log.with_extension("acl"),
+            subnet: keys.subnet.clone(),
+            allowed,
+            failed: None,
+        }
+    }
+
+    /// For the start of the core. While everybody may come in it does not need the filter at all.
+    fn config(&self) -> String {
+        if self.allowed.is_none() {
+            return String::new();
+        }
+        guard::config(&self.allowed, &self.subnet)
+    }
+
+    /// Takes the people the core sees now.
+    fn meet(&mut self, snapshot: &Snapshot) {
+        let me = snapshot.my_ip.parse().ok();
+        if self.desk.as_ref().map(|desk| desk.me) != me {
+            // The old one has to free its port first.
+            self.desk = None;
+            // Without the network adapter there is nothing to bind to.
+            self.desk = me.and_then(|me| Desk::open(self.doorman.key.clone(), me).ok());
+        }
+        if let Some(desk) = &self.desk {
+            let peers = snapshot.peers.iter();
+            let present = peers.filter_map(|peer| Some((peer.ip.parse().ok()?, peer.id.as_str())));
+            desk.meet(&present.collect::<Vec<_>>());
+        }
+    }
+
+    /// Fills in what the core does not know, and brings its filter up to date.
+    fn check(&mut self, snapshot: &mut Snapshot) {
+        let address = |peer: &Peer| peer.ip.parse::<Ipv4Addr>().ok();
+        for peer in &mut snapshot.peers {
+            let ip = address(peer);
+            peer.passport = ip.and_then(|ip| self.desk.as_ref()?.passport(ip));
+        }
+        let strict = self.doorman.strict.load(Ordering::Relaxed);
+        let picks = self.doorman.picks();
+        let wanted = {
+            let people = self.doorman.people.lock();
+            let open = |peer: &&Peer| {
+                people.verdict_in(strict, peer.passport, &peer.name) == Verdict::Open
+            };
+            picks.then(|| {
+                let open = snapshot.peers.iter().filter(open);
+                let mut open: Vec<_> = open.filter_map(address).collect();
+                open.sort_unstable();
+                open
+            })
+        };
+        if wanted == self.allowed {
+            self.failed = None;
+        } else if self.failed.is_none_or(|failed| failed.elapsed() > RETRY) {
+            if guard::apply(&self.cli, &self.rpc, &self.file, &wanted, &self.subnet) {
+                self.allowed = wanted;
+                self.failed = None;
+            } else {
+                self.failed = Some(Instant::now());
+            }
+        }
+        if self.failed.is_some() && snapshot.problem.is_empty() {
+            snapshot.problem = "Не удалось изменить, кого пускать. Пробуем ещё.".into();
+        }
+        for peer in &mut snapshot.peers {
+            let allowed = self.allowed.as_ref();
+            peer.closed =
+                allowed.is_some_and(|ips| !address(peer).is_some_and(|ip| ips.contains(&ip)));
+        }
+    }
+}
+
 fn watch(
     child: &mut Child,
     bin: &Path,
     rpc: &str,
     log: &Path,
+    mut door: Door,
     stop: &AtomicBool,
     on_event: &impl Fn(Event),
 ) -> Result<(), String> {
@@ -181,6 +324,8 @@ fn watch(
     let mut connected = false;
     let mut no_adapter = false;
     let mut asked: Option<Instant> = None;
+    // The last answer of the core, and what the window knows.
+    let (mut seen, mut told) = (Snapshot::default(), Snapshot::default());
     let ids = log.with_extension("ids");
     let saved = fs::read_to_string(&ids).unwrap_or_default();
     let mut mine: Vec<String> = saved.lines().map(Into::into).collect();
@@ -188,11 +333,18 @@ fn watch(
         if child.try_wait().is_ok_and(|status| status.is_some()) {
             return Err(format!("Сеть остановилась. Подробности: {}", log.display()));
         }
-        let pause = pause(
-            connected && started.elapsed() > SETTLING,
-            MINIMIZED.load(Ordering::Relaxed),
-        );
+        // While some stay outside, a friend who has just come waits outside for the next answer.
+        let unseen = MINIMIZED.load(Ordering::Relaxed) && door.allowed.is_none();
+        let pause = pause(connected && started.elapsed() > SETTLING, unseen);
         if asked.is_some_and(|asked| asked.elapsed() < pause) {
+            if connected {
+                let mut snapshot = seen.clone();
+                door.check(&mut snapshot);
+                if snapshot != told {
+                    told = snapshot.clone();
+                    on_event(Event::Update(snapshot));
+                }
+            }
             thread::sleep(TICK);
             continue;
         }
@@ -214,6 +366,12 @@ fn watch(
                 }
             }
             snapshot.blocked = connected && firewall::blocks(&snapshot.my_ip);
+            door.meet(&snapshot);
+            seen = snapshot.clone();
+            if connected {
+                door.check(&mut snapshot);
+            }
+            told = snapshot.clone();
             on_event(Event::Update(snapshot));
         } else if !answered && started.elapsed() > START_TIMEOUT {
             return Err(format!(
@@ -283,6 +441,7 @@ fn parse(json: &[u8], mine: &mut Vec<String>) -> Option<Snapshot> {
             snapshot.relay_online = true;
         } else if !ip.is_empty() && !mine.iter().any(|id| id == text("id")) {
             snapshot.peers.push(Peer {
+                id: text("id").into(),
                 name: text("hostname").into(),
                 ip: ip.into(),
                 ping_ms: text("lat_ms")
@@ -291,6 +450,7 @@ fn parse(json: &[u8], mine: &mut Vec<String>) -> Option<Snapshot> {
                     .map(|ms| ms.round().max(1.0) as u32),
                 loss: if cost == "p2p" { loss(row) } else { relay_loss }.round() as u32,
                 direct: cost == "p2p",
+                ..Default::default()
             });
         }
     }
@@ -335,6 +495,7 @@ mod tests {
             ping_ms: Some(ping),
             loss,
             direct,
+            ..Default::default()
         };
         assert_eq!(
             parse(json.as_bytes(), &mut Vec::new()).unwrap(),
@@ -386,5 +547,17 @@ mod tests {
         let ips: Vec<_> = snapshot.peers.iter().map(|peer| &peer.ip).collect();
         assert_eq!(ips, ["10.64.0.3"]);
         assert_eq!(mine, ["1", "2"]);
+    }
+    #[test]
+    fn the_config_holds_any_name() {
+        let keys = room::credentials("cnct-", "Пятница", "секрет");
+        let text = config("a \"b\" \\ $HOME\n\u{7f}", "example.org:11010", &keys, true);
+        assert!(
+            text.starts_with("hostname = \"a \\\"b\\\" \\\\ $HOME\\n\"\n"),
+            "{text}"
+        );
+        assert!(text.contains(&format!("dhcp = \"{}\"", keys.subnet)));
+        assert!(text.contains("uri = \"udp://example.org:11010\""));
+        assert!(text.contains("no_tun = true\n"));
     }
 }

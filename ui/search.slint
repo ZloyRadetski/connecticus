@@ -1,0 +1,181 @@
+import { Body, Card, Look, Press, Soft, Title, Toggle } from "widgets.slint";
+import { Access, Avatar, PeerRow, RoomRow, Speed, Words } from "room.slint";
+
+// A name in three parts, with the found one in the middle.
+export struct Cut {
+    before: string,
+    hit: string,
+    after: string,
+}
+
+component Marked inherits Rectangle {
+    in property <Cut> name;
+    in property <length> font-size: 14px;
+    in property <int> font-weight: 400;
+    in property <color> tint: Look.text;
+    // The found part is never shortened, so a long one must not widen the window.
+    min-width: 0px;
+    clip: true;
+    HorizontalLayout {
+        alignment: start;
+        if root.name.before != "": Text {
+            text: root.name.before;
+            color: root.tint;
+            font-size: root.font-size;
+            font-weight: root.font-weight;
+            overflow: elide;
+        }
+        if root.name.hit != "": Rectangle {
+            background: Look.quiet;
+            border-radius: 3px;
+            HorizontalLayout {
+                Text {
+                    text: root.name.hit;
+                    color: Look.text;
+                    font-size: root.font-size;
+                    font-weight: root.font-weight;
+                }
+            }
+        }
+        if root.name.after != "": Text {
+            text: root.name.after;
+            color: root.tint;
+            font-size: root.font-size;
+            font-weight: root.font-weight;
+            overflow: elide;
+        }
+    }
+}
+
+component FoundFriend inherits Press {
+    in property <PeerRow> peer;
+    in property <Cut> name;
+    in property <color> tint;
+    // The room is on, so it is known who is away.
+    in property <bool> online;
+    callback copy(ip: string);
+    property <bool> open: root.peer.access == Access.open;
+    property <bool> away: root.peer.access == Access.away;
+    property <bool> copied;
+    property <string> under: root.copied ? "IP скопирован"
+        : root.open ? root.peer.ip
+        : root.away && !root.online ? root.peer.refusal
+        : (root.away ? "Не в сети, " : "Нет доступа, ") + root.peer.refusal.to-lowercase();
+    enabled: root.open;
+    label: (root.open ? "Скопировать IP: " : "") + root.peer.name + ", " + root.under;
+    height: 52px;
+    border-radius: 12px;
+    background: root.hovered || root.focused ? Look.hover : transparent;
+    clicked => {
+        root.copy(root.peer.ip);
+        root.copied = true;
+        shown.start();
+        shown.restart();
+    }
+    shown := Timer {
+        interval: 1500ms;
+        running: false;
+        triggered => {
+            root.copied = false;
+            self.stop();
+        }
+    }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 14px;
+        spacing: 12px;
+        Avatar {
+            initial: root.peer.initial;
+            tint: root.tint;
+            away: !root.open;
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            Marked {
+                name: root.name;
+                tint: root.open ? Look.text : Look.soft;
+            }
+            Soft {
+                text: root.under;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        if root.peer.ping != "": Speed {
+            ping: root.peer.ping;
+            note: root.peer.note;
+            shaky: root.peer.shaky;
+        }
+    }
+}
+
+export component FoundRoom inherits Card {
+    in property <RoomRow> room;
+    in property <string> query;
+    in property <bool> live;
+    pure callback cut(name: string, query: string) -> Cut;
+    pure callback has-friend(peers: [PeerRow], query: string) -> bool;
+    callback opened();
+    callback toggle();
+    callback copy(ip: string);
+    VerticalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        padding-bottom: root.has-friend(root.room.peers, root.query) ? 4px : 0px;
+        HorizontalLayout {
+            height: 60px;
+            padding-right: 8px;
+            spacing: 8px;
+            Press {
+                label: "Открыть комнату " + root.room.name + ", " + Words.state(root.room, root.live);
+                horizontal-stretch: 1;
+                border-radius: 12px;
+                clicked => { root.opened(); }
+                VerticalLayout {
+                    padding-left: 8px;
+                    alignment: center;
+                    Marked {
+                        name: root.cut(root.room.name, root.query);
+                        font-size: 16px;
+                        font-weight: 500;
+                    }
+                    Soft {
+                        text: Words.state(root.room, root.live);
+                        overflow: elide;
+                    }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                Toggle {
+                    label: "Комната " + root.room.name;
+                    checked: root.live;
+                    clicked => { root.toggle(); }
+                }
+            }
+        }
+        for peer[index] in root.room.peers: VerticalLayout {
+            property <Cut> name: root.cut(peer.name, root.query);
+            if self.name.hit != "": FoundFriend {
+                peer: peer;
+                name: parent.name;
+                tint: Words.tint(index);
+                online: root.live && root.room.my-ip != "";
+                copy(ip) => { root.copy(ip); }
+            }
+        }
+    }
+}
+
+export component NothingFound inherits VerticalLayout {
+    padding-top: 20px;
+    padding-left: 4px;
+    spacing: 4px;
+    Title { text: "Ничего не нашлось"; }
+    Body {
+        text: "Проверьте название комнаты или имя друга.";
+        color: Look.soft;
+        wrap: word-wrap;
+    }
+}

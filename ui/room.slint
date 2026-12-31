@@ -1,14 +1,42 @@
 import { Body, Btn, Card, Icon, IconBtn, Look, Press, Soft, Title, Toggle } from "widgets.slint";
 import { Lanes } from "scene.slint";
 
+// Whether this computer lets a friend in.
+export enum Access {
+    open,
+    banned,
+    // Has the name of a banned one.
+    alike,
+    // There are bans, and this one has not shown a passport.
+    unproven,
+    // The room is only for the white list.
+    stranger,
+    // Has been in the room, and is not there now.
+    away,
+}
+
 export struct PeerRow {
     name: string,
     initial: string,
+    // The passport of someone who is away.
     ip: string,
-    detail: string,
+    ping: string,
+    // What is not as usual about the connection.
+    note: string,
     direct: bool,
-    // The detail tells what is wrong.
+    // The connection is bad.
     shaky: bool,
+    // Why this one is not let in, or when they were here last.
+    refusal: string,
+    access: Access,
+    // Has shown a passport.
+    proven: bool,
+    // In the white list.
+    listed: bool,
+    // The name may be the one chosen here.
+    nick: string,
+    // Met not long ago.
+    fresh: bool,
 }
 
 export enum Hint {
@@ -28,23 +56,139 @@ export struct RoomRow {
     // Whom the hint about UPnP is about.
     slow-friend: string,
     peers: [PeerRow],
+    // How many of them are let in.
+    friends: int,
+    // How many are away.
+    away: int,
+    // Those are folded up.
+    folded: bool,
+    // This room lets in only the white list.
+    whitelist: bool,
 }
 
-// The whole line copies the address, and the icon says so.
+export global Words {
+    property <[color]> tints: [#8fd0c8, #f0c77a, #b5cf8a, #e7a9c0, #a9bfe8];
+
+    public pure function tint(index: int) -> color {
+        return self.tints[index.mod(self.tints.length)];
+    }
+
+    public pure function state(room: RoomRow, live: bool) -> string {
+        return !live ? "Выключена"
+            : room.my-ip == "" ? "Подключаемся…"
+            : room.friends == 0 && !room.relay-online ? "Нет связи с сервером, пробуем ещё…"
+            : room.friends + room.away == 0 ? "Пока никого"
+            : "В сети " + room.friends + " из " + (room.friends + room.away);
+    }
+}
+
+component MenuRow inherits Press {
+    in property <string> text;
+    in property <color> tint: Look.text;
+    in property <bool> checked;
+    label: root.checked ? root.text + ", включено" : root.text;
+    height: 44px;
+    background: self.hovered ? Look.hover : transparent;
+    accessible-role: button;
+    Body {
+        x: 12px;
+        text: root.text;
+        color: root.tint;
+    }
+    if root.checked: Icon {
+        x: root.width - self.width - 12px;
+        source: @image-url("icons/check.svg");
+        colorize: Look.text;
+    }
+}
+
+export component Avatar inherits VerticalLayout {
+    in property <string> initial;
+    in property <color> tint;
+    in property <bool> away;
+    alignment: center;
+    Rectangle {
+        width: 32px;
+        height: 32px;
+        border-radius: 16px;
+        background: root.away ? Look.quiet : root.tint;
+        Text {
+            text: root.initial;
+            color: root.away ? Look.soft : Look.ink;
+            font-size: 13px;
+            font-weight: 500;
+            accessible-role: none;
+        }
+    }
+}
+
+export component Speed inherits VerticalLayout {
+    in property <string> ping;
+    in property <string> note;
+    in property <bool> shaky;
+    alignment: center;
+    Soft {
+        text: root.ping;
+        color: root.shaky ? Look.danger : Look.soft;
+        horizontal-alignment: right;
+    }
+    if root.note != "": Soft {
+        text: root.note;
+        color: root.shaky ? Look.danger : Look.soft;
+        font-size: 12px;
+        horizontal-alignment: right;
+    }
+}
+
+// The whole line copies the address. Of someone who is not let in or is away it is of no use,
+// so there the line opens the menu.
 component Member inherits Press {
     in property <string> name;
     in property <string> initial;
-    in property <string> detail;
+    in property <string> ping;
+    in property <string> note;
     in property <bool> shaky;
+    in property <string> refusal;
     in property <string> ip;
     in property <color> tint;
+    in property <Access> access;
+    in property <bool> own;
+    in property <bool> listed;
+    // Only a passport gets into the white list, or a name of its own.
+    in property <bool> listable;
+    in property <bool> fresh;
     callback copy(ip: string);
+    callback ban(ip: string);
+    callback unban(ip: string);
+    callback trust(ip: string);
+    callback list(ip: string, listed: bool);
+    callback rename(ip: string);
+    callback forget(ip: string);
+    property <bool> away: root.access == Access.away;
+    // Has no address to copy.
+    property <bool> outside: root.access != Access.open;
+    // Without a picture.
+    property <bool> plain: root.outside && !root.away;
+    // Whom the menu is about. The list may move while it is open.
+    property <string> chosen;
     property <bool> copied;
-    label: "Скопировать IP: " + root.name + ", " + root.ip;
-    height: 48px;
+    // The buttons lie above the line and take the mouse from it.
+    property <bool> active: self.hovered || self.focused || dots.hovered || dots.focused;
+    property <string> about: root.name + (root.own ? " (вы)" : "") + (root.fresh ? ", новый" : "") + ", ";
+    label: root.outside ? root.about + root.refusal
+        : "Скопировать IP: " + root.about + root.ip + (root.ping != "" ? ", " + root.ping : "") + (root.note != "" ? ", " + root.note : "");
+    height: root.visible ? (root.plain ? 48px : 52px) : 0px;
     border-radius: 12px;
-    background: self.hovered ? Look.hover : transparent;
+    background: root.active ? Look.hover : transparent;
+    function choose() {
+        root.chosen = root.ip;
+        menu.show();
+    }
     clicked => {
+        if root.outside {
+            root.choose();
+            return;
+        }
         root.copy(root.ip);
         root.copied = true;
         shown.start();
@@ -59,48 +203,190 @@ component Member inherits Press {
         }
     }
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 12px;
-        spacing: 10px;
-        VerticalLayout {
-            alignment: center;
-            Rectangle {
-                width: 28px;
-                height: 28px;
-                border-radius: 14px;
-                background: root.tint;
-                Text {
-                    text: root.initial;
-                    color: Look.ink;
-                    font-size: 13px;
-                    font-weight: 500;
-                    accessible-role: none;
-                }
-            }
+        padding-left: root.plain ? 12px : 10px;
+        padding-right: root.outside ? 44px : 14px;
+        spacing: 12px;
+        if !root.plain: Avatar {
+            initial: root.initial;
+            tint: root.tint;
+            away: root.away;
         }
         VerticalLayout {
             alignment: center;
             horizontal-stretch: 1;
-            Body {
-                text: root.name;
-                overflow: elide;
+            HorizontalLayout {
+                spacing: 6px;
+                alignment: start;
+                Body {
+                    text: root.name;
+                    color: root.away ? Look.soft : Look.text;
+                    overflow: elide;
+                }
+                if root.own: Body {
+                    text: "(вы)";
+                    color: Look.soft;
+                }
+                if root.fresh: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 7px;
+                        height: 7px;
+                        border-radius: 3.5px;
+                        background: Look.coral;
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                under := Soft {
+                    text: root.outside ? root.refusal : root.copied ? "IP скопирован" : root.ip;
+                    color: !root.outside && root.active ? Look.text : Look.soft;
+                    font-size: 12px;
+                    overflow: elide;
+                    // Tells that the address can be clicked.
+                    if !root.outside && root.active && !root.copied: Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        background: Look.soft;
+                    }
+                }
+            }
+        }
+        if root.ping != "": Speed {
+            // The button takes this place.
+            opacity: root.active ? 0 : 1;
+            ping: root.ping;
+            note: root.note;
+            shaky: root.shaky;
+        }
+    }
+    dots := IconBtn {
+        x: root.width - self.width - 4px;
+        visible: !root.own;
+        opacity: root.active ? 1 : 0;
+        glow: Look.quiet;
+        icon: @image-url("icons/more.svg");
+        label: "Действия с другом " + root.name;
+        clicked => { root.choose(); }
+    }
+
+    menu := PopupWindow {
+        x: root.width - self.width - 4px;
+        y: 42px;
+        width: 216px;
+        height: 52px + (root.access == Access.alike ? 44px : 0px) + (root.listable ? 88px : 0px) + (root.away ? 44px : 0px);
+        forward-focus: keys;
+        Rectangle {
+            background: Look.popup;
+            border-radius: 14px;
+            border-width: 1px;
+            border-color: Look.line;
+            keys := FocusScope {
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        menu.close();
+                        return accept;
+                    }
+                    reject
+                }
+                VerticalLayout {
+                    padding: 4px;
+                    // Not under an "if": such a row dies with the menu before it calls anybody.
+                    MenuRow {
+                        visible: root.access == Access.alike;
+                        height: self.visible ? 44px : 0px;
+                        text: "Это не он";
+                        clicked => {
+                            menu.close();
+                            root.trust(root.chosen);
+                        }
+                    }
+                    MenuRow {
+                        visible: root.listable;
+                        height: self.visible ? 44px : 0px;
+                        text: "Своё имя для друга";
+                        clicked => {
+                            menu.close();
+                            root.rename(root.chosen);
+                        }
+                    }
+                    MenuRow {
+                        visible: root.listable;
+                        height: self.visible ? 44px : 0px;
+                        text: root.listed ? "Убрать из белого списка" : "Добавить в белый список";
+                        clicked => {
+                            menu.close();
+                            root.list(root.chosen, !root.listed);
+                        }
+                    }
+                    MenuRow {
+                        visible: root.away;
+                        height: self.visible ? 44px : 0px;
+                        text: "Убрать из комнаты";
+                        clicked => {
+                            menu.close();
+                            root.forget(root.chosen);
+                        }
+                    }
+                    MenuRow {
+                        text: root.access == Access.banned ? "Разблокировать" : "Заблокировать";
+                        tint: root.access == Access.banned ? Look.text : Look.danger;
+                        clicked => {
+                            menu.close();
+                            if root.access == Access.banned {
+                                root.unban(root.chosen);
+                            } else {
+                                root.ban(root.chosen);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Folds up a part of the list.
+component Fold inherits Rectangle {
+    in property <string> title;
+    in property <int> count;
+    in property <bool> unfolded;
+    callback clicked();
+    height: self.visible ? 57px : 0px;
+    Rectangle {
+        x: 12px;
+        y: 6px;
+        width: root.width - 24px;
+        height: 1px;
+        background: Look.line;
+    }
+    Press {
+        y: 13px;
+        height: 44px;
+        border-radius: 12px;
+        background: self.hovered ? Look.hover : transparent;
+        label: root.title + ": " + root.count;
+        accessible-expandable: true;
+        accessible-expanded: root.unfolded;
+        clicked => { root.clicked(); }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 14px;
+            spacing: 8px;
+            Soft {
+                text: root.title;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
             }
             Soft {
-                text: root.detail;
-                color: root.shaky ? Look.danger : Look.soft;
-                font-size: 12px;
-                overflow: elide;
+                text: root.count;
+                vertical-alignment: center;
             }
-        }
-        Soft {
-            text: root.copied ? "IP скопирован" : root.ip;
-            vertical-alignment: center;
-        }
-        VerticalLayout {
-            alignment: center;
-            Icon {
-                source: root.copied ? @image-url("icons/check.svg") : @image-url("icons/copy.svg");
-                colorize: root.copied ? Look.text : Look.soft;
+            VerticalLayout {
+                alignment: center;
+                Icon {
+                    source: root.unfolded ? @image-url("icons/up.svg") : @image-url("icons/down.svg");
+                }
             }
         }
     }
@@ -136,20 +422,6 @@ component HintBox inherits VerticalLayout {
                 @children
             }
         }
-    }
-}
-
-component MenuRow inherits Press {
-    in property <string> text;
-    in property <color> tint: Look.text;
-    label: root.text;
-    height: 44px;
-    background: self.hovered ? Look.hover : transparent;
-    accessible-role: button;
-    Body {
-        x: 12px;
-        text: root.text;
-        color: root.tint;
     }
 }
 
@@ -275,16 +547,27 @@ component Wiring inherits Rectangle {
 export component RoomCard inherits Rectangle {
     in property <RoomRow> room;
     in property <string> nick;
+    // The first letter of the nick.
+    in property <string> initial;
     in property <bool> power;
     in property <float> glow;
     in property <int> index;
     in property <int> total;
-    in property <bool> narrow;
     callback toggle();
     callback save-file();
     callback copy-invite();
     callback remove();
     callback copy(ip: string);
+    callback ban(ip: string);
+    callback unban(ip: string);
+    callback trust(ip: string);
+    callback list(ip: string, listed: bool);
+    callback rename(ip: string);
+    callback forget(ip: string);
+    callback fold-away();
+    callback toggle-whitelist();
+    // All rooms let in only the white list, so this one has no choice.
+    in property <bool> whitelist-everywhere;
     in property <bool> opening-firewall;
     callback open-firewall();
     callback hide-firewall-hint();
@@ -293,7 +576,7 @@ export component RoomCard inherits Rectangle {
     property <bool> live: root.power && root.room.on;
     property <bool> online: root.live && root.room.my-ip != "";
     property <bool> removing;
-    property <[color]> tints: [#8fd0c8, #f0c77a, #b5cf8a, #e7a9c0, #a9bfe8];
+    property <bool> closed-shown;
 
     Card {
         VerticalLayout {
@@ -313,11 +596,7 @@ export component RoomCard inherits Rectangle {
                         overflow: elide;
                     }
                     Soft {
-                        text: !root.live ? "Выключена"
-                            : !root.online ? "Подключаемся…"
-                            : root.room.peers.length > 0 ? (root.narrow ? "Друзей: " : "Друзей в комнате: ") + root.room.peers.length
-                            : root.room.relay-online ? "Пока никого"
-                            : "Нет связи с сервером, пробуем ещё…";
+                        text: Words.state(root.room, root.live);
                         overflow: elide;
                     }
                 }
@@ -421,21 +700,52 @@ export component RoomCard inherits Rectangle {
                         padding: 4px;
                         padding-top: 0px;
                         Member {
-                            name: "Вы";
-                            initial: "В";
-                            detail: root.nick;
+                            own: true;
+                            name: root.nick;
+                            initial: root.initial;
                             ip: root.room.my-ip;
                             tint: #ff9c84;
                             copy(ip) => { root.copy(ip); }
                         }
-                        for peer[index] in root.room.peers: Member {
-                            name: peer.name;
-                            initial: peer.initial;
-                            detail: peer.detail;
-                            shaky: peer.shaky;
-                            ip: peer.ip;
-                            tint: root.tints[index.mod(root.tints.length)];
-                            copy(ip) => { root.copy(ip); }
+                        for peer[index] in root.room.peers: VerticalLayout {
+                            // Friends come first, then those who are away, and then the others.
+                            // Each of these stands above the first of its part.
+                            Fold {
+                                visible: peer.access == Access.away && index == root.room.friends;
+                                title: "Не в сети";
+                                count: root.room.away;
+                                unfolded: !root.room.folded;
+                                clicked => { root.fold-away(); }
+                            }
+                            Fold {
+                                visible: peer.access != Access.open && peer.access != Access.away && index == root.room.friends + root.room.away;
+                                title: "Нет доступа";
+                                count: root.room.peers.length - index;
+                                unfolded: root.closed-shown;
+                                clicked => { root.closed-shown = !root.closed-shown; }
+                            }
+                            Member {
+                                name: peer.name;
+                                initial: peer.initial;
+                                ping: peer.ping;
+                                note: peer.note;
+                                refusal: peer.refusal;
+                                shaky: peer.shaky;
+                                ip: peer.ip;
+                                tint: Words.tint(index);
+                                access: peer.access;
+                                visible: peer.access == Access.open || (peer.access == Access.away ? !root.room.folded : root.closed-shown);
+                                listed: peer.listed;
+                                listable: peer.proven && peer.access != Access.banned && peer.access != Access.alike;
+                                fresh: peer.fresh && peer.access != Access.banned;
+                                rename(ip) => { root.rename(ip); }
+                                list(ip, listed) => { root.list(ip, listed); }
+                                forget(ip) => { root.forget(ip); }
+                                copy(ip) => { root.copy(ip); }
+                                ban(ip) => { root.ban(ip); }
+                                unban(ip) => { root.unban(ip); }
+                                trust(ip) => { root.trust(ip); }
+                            }
                         }
                     }
                 }
@@ -458,7 +768,7 @@ export component RoomCard inherits Rectangle {
         x: root.width - self.width - 12px;
         y: 52px;
         width: 272px;
-        height: 172px;
+        height: 216px;
         forward-focus: keys;
         Rectangle {
             background: Look.popup;
@@ -497,6 +807,16 @@ export component RoomCard inherits Rectangle {
                         clicked => {
                             menu.close();
                             root.copy-invite();
+                        }
+                    }
+                    MenuRow {
+                        text: root.whitelist-everywhere ? "Белый список включён везде" : "Только белый список";
+                        checked: root.whitelist-everywhere || root.room.whitelist;
+                        enabled: !root.whitelist-everywhere;
+                        tint: self.enabled ? Look.text : Look.soft;
+                        clicked => {
+                            menu.close();
+                            root.toggle-whitelist();
                         }
                     }
                     MenuRow {
